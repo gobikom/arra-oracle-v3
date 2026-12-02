@@ -2,7 +2,7 @@
 title: PRP Framework
 type: wiki
 status: active
-updated: 2026-12-01
+updated: 2026-12-02
 oracle_entries: 28
 sources:
   - https://github.com/gobikom/prp-framework
@@ -131,6 +131,7 @@ prp-framework/
 - `prp-review-agents` agents read absolute paths that resolve to main worktree, not PR worktree — verify findings with `git show <branch>:<file>` (feedback_worktree_agent_path)
 - Cross-repo invocation (`--project-dir`) not reliably parsed — use `cd` prefix + absolute path Edit as workaround
 - Adapters.yml is the most-changed file (12 changes) — merge conflicts common when multiple PRs touch it
+- **Release version sync is manual (2026-12-02, v2.15.2):** no CI check ties the CHANGELOG heading, the README version line and the Codex manifest `adapters/claude-code-plugin/plugins/prp-core/.codex-plugin/plugin.json` together. The manifest does not sit at the repo root. Tracked in [PRP #306](https://github.com/gobikom/prp-framework/issues/306). v2.15.1 ([#301](https://github.com/gobikom/prp-framework/pull/301): README documents the interrogate pass, Codex manifest 2.14.1 → 2.15.1, no behaviour change) and v2.15.2 ([#303](https://github.com/gobikom/prp-framework/pull/303): run-id.sh on macOS bash 3.2, issue [#302](https://github.com/gobikom/prp-framework/issues/302); [#304](https://github.com/gobikom/prp-framework/pull/304): 2.0c interrogate R2 Mediums; release notes [#305](https://github.com/gobikom/prp-framework/pull/305), squash ee003a14) are patch releases on top of v2.15.0.
 
 ## Patterns
 
