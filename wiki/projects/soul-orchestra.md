@@ -2,8 +2,8 @@
 title: Soul Orchestra
 type: wiki
 status: active
-updated: 2026-11-29
-oracle_entries: 103
+updated: 2026-12-03
+oracle_entries: 104
 sources:
   - https://github.com/gobikom/soul-orchestra
 project: github.com/gobikom/soul-orchestra
@@ -131,6 +131,7 @@ soul-orchestra/
 
 ## Known Issues
 
+- **merger-queue-poll sync path (2026-12-03, [SO #1814](https://github.com/gobikom/soul-orchestra/pull/1814), squash 1588db2).** A dispatched head is skipped only when its repo is served, that repo's open-PR list was read completely, and the PR is absent. Repos outside the served set get no list call and their heads are read (`SYNC_OPEN_UNKNOWN reason=not-served`, `not_served_repos=` in SYNC_SUMMARY). Open: state-file integrity has no guard yet ([SO #1815](https://github.com/gobikom/soul-orchestra/issues/1815)); the squash subject saying "one state-file guard" is wrong.
 - **[RESOLVED 2026-11-20] Shallow checkout race in CI evidence tests.** Two workers fetched into the same Git common directory while checking the CLAUDE.md budget and unit table. SO #1702 serializes those fetches with one lock per common directory. The Git child holds the lock if its Python worker exits. All four first-attempt CI checks passed and eight focused tests passed on merge `5c761318`. [SO #1700](https://github.com/gobikom/soul-orchestra/issues/1700) · [Fix and review](https://github.com/gobikom/soul-orchestra/pull/1702)
 - **Pool status projection merged 2026-11-20.** The task detail endpoint accepts `status_only=true` and returns the task ID and status without the stored instruction or result. The existing session-token check applies when dashboard authentication is configured. The default response is unchanged. The squash commit `1ef042ee` passed 13 isolated delegation tests. The integration test tracked a task with a 50,000-character Thai instruction and a 32,000-character result. Live verification depends on rolling out the dashboard and provisioning the client's credential. [SO #1701](https://github.com/gobikom/soul-orchestra/pull/1701) · [Client draft](https://github.com/gobikom/soul-skills/pull/333)
 - **[RESOLVED 2026-10-17, SO#1355] Agent self-compact + resume**: decision (นุด, 2026-10-17) — a self-injected `/compact` is allowed only after `/pre-compact` passes (fresh handoff, `/segment-checkpoint`, gate selfcheck PASS). PR-1 #1357 (6b915837) added the SessionStart(compact) resume-inject hook; PR-2 is soul-skills#253. Live proof on goko (pane %1042, Claude Code 2.1.302): `send-keys /compact` is accepted as a slash command, the hook sees `$TMUX_PANE`, opt-out and no-marker negative cases pass. Scope caveat: proven only on Claude Code panes — the fleet agent panes (dev-*, devops, vera-*, warden) run the chela harness, and SO#1355 helps only Claude Code sessions unless chela honours SessionStart(compact) and `/compact` (unverified). Failures are logged only to `~/.task-state/<agent>/precompact.log`; surfacing them is #1363.
