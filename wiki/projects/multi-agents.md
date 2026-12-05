@@ -2,7 +2,7 @@
 title: Multi-Agents
 type: wiki
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 oracle_entries: 25
 sources:
   - https://github.com/gobikom/multi-agents
@@ -117,7 +117,8 @@ multi-agents/
 
 ## Key Decisions
 
-- **2026-12-05 Telegram report receipt.** The completed `analyze-and-report` output can opt in to a positive receipt following a successful send. The event carries the workflow ID and either `telegram-ok` for a Telegram API acknowledgment or `http-2xx` for webhook transport acceptance. A missing receipt leaves delivery UNKNOWN. Source metadata and the independently built offline wheel are version 0.2.0. Receipt rollout and live verification remain pending on #1499. [Receipt source](https://github.com/gobikom/multi-agents/pull/259) · [Source metadata](https://github.com/gobikom/multi-agents/pull/260) · [Post-task evidence](https://github.com/gobikom/agent-devops/issues/1499#issuecomment-7435108411)
+- **2026-12-05 Telegram report receipt.** The completed `analyze-and-report` output can opt in to a positive receipt following a successful send. The event carries the workflow ID and either `telegram-ok` for a Telegram API acknowledgment or `http-2xx` for webhook transport acceptance. A missing receipt leaves delivery UNKNOWN. Source metadata and the independently built offline wheel are version 0.2.0. The scheduled report `wf-6bd830eb` was accepted at the webhook transport (`http-2xx`, no Telegram API `ok:true` or message ID was captured), and the recipient confirmed seeing the report at 23:18 ICT on 2026-12-05 without message content recorded; the receipt is live at Pin `76448de1`. [Receipt source](https://github.com/gobikom/multi-agents/pull/259) · [Source metadata](https://github.com/gobikom/multi-agents/pull/260) · [Post-task evidence](https://github.com/gobikom/agent-devops/issues/1499#issuecomment-7435108411) · [Recipient confirmation](https://github.com/gobikom/agent-devops/issues/1499#issuecomment-7442682343)
+- **2026-12-06 Codex CLI compatibility (0.2.1 source).** The explicit `--sandbox` syntax replaced the obsolete `--full-auto` alias in [#262](https://github.com/gobikom/multi-agents/pull/262). [#263](https://github.com/gobikom/multi-agents/pull/263) merged as `2456370814999fa30713ec68bc6f9e5fc21464e3` with 0.2.1 source metadata and an independently built offline wheel verified ([post-task evidence](https://github.com/gobikom/agent-devops/issues/1499#issuecomment-7443100327)). The live checkout stays receipt-only at `76448de1`; 0.2.1 has no deployment or release tag in scope. Fallback stays disabled and the Claude provider cause remains unresolved ([diagnostic correction](https://github.com/gobikom/agent-devops/issues/1499#issuecomment-7442495203)).
 
 - **2026-11-21 CI notification routing.** Main `a911f0f4` tries `TK_OPS_BOT_TOKEN` before `TK_PSAK_BOT_TOKEN` in the red main or dispatch alert step. Main run `44719494304` passed and skipped that step. Ordered tokens for application notifications remain tracked under agent-devops #1406. [Multi-agents #255](https://github.com/gobikom/multi-agents/pull/255) · [Main CI](https://github.com/gobikom/multi-agents/actions/runs/44719494304)
 
