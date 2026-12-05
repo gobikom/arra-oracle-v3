@@ -92,7 +92,7 @@ soul-skills/
 │   └── release.sh             # Version bump + release
 ├── __tests__/                 # Bun test suite (e2e, integration, unit)
 ├── install.sh                 # curl|bash installer
-└── package.json               # name: soul-skills, v1.0.0, bin: soul
+└── package.json               # name: soul-skills, bin: soul
 ```
 
 **Key concepts:**
@@ -138,7 +138,7 @@ soul-install-all --dry-run    # Preview without executing
 
 ## Patterns
 
-- **[2026-12-05 source-only] Managed-owner qualification diagnostic, exact clock bounds (#363 B1b/B1c).** The private Python diagnostic classifies an unexpected liveness-probe return as `internal-probe-error`, distinct from an unavailable observation ([#376](https://github.com/gobikom/soul-skills/pull/376)). Qualification requires two affirmative in-window observations and compares the `asserted_at` lease bounds exactly, without integer conversion of large Decimal or Fraction samples ([#380](https://github.com/gobikom/soul-skills/pull/380)). Source version 1.4.2 and an idempotent compile and isolated build (`dist/index.js`, 130377 bytes) are verified on main `fd7bfef` ([#381](https://github.com/gobikom/soul-skills/pull/381), [evidence](https://github.com/gobikom/soul-skills/issues/363#issuecomment-7436282512)); main CI run 47508156400 was still running when recorded. No package publication, tag, installation, provisioning or authority activation ran, and integration remains open on #363.
+- **[2026-12-05 source-only] Managed-owner qualification diagnostic, exact clock bounds (#363 B1b/B1c).** The private Python diagnostic classifies an unexpected liveness-probe return as `internal-probe-error`, distinct from an unavailable observation ([#376](https://github.com/gobikom/soul-skills/pull/376)). Qualification requires two affirmative in-window observations and compares the `asserted_at` lease bounds exactly, without integer conversion of large Decimal or Fraction samples ([#380](https://github.com/gobikom/soul-skills/pull/380)). Source version 1.4.2 and an idempotent compile and isolated build (`dist/index.js`, 130377 bytes) are verified from the merged source `fd7bfef` ([#381](https://github.com/gobikom/soul-skills/pull/381), [evidence](https://github.com/gobikom/soul-skills/issues/363#issuecomment-7436282512)); main CI [run 47508156400](https://github.com/gobikom/soul-skills/actions/runs/47508156400) on `fd7bfef` was in progress (started 2026-12-05 10:12 UTC) when recorded; its result is not recorded here. No package publication, tag, installation, provisioning or authority activation ran, and integration remains open on #363.
 - **[RESOLVED 2026-11-19] Bun timeouts in CI prerequisites**. PR #329 (`9373c3f`) raised the deadlines for recursive Git fixture cleanup and three audit subprocess tests to 30 seconds. CI attempt 1 ran 1,392 tests across 40 files, with 1,390 passed and two skipped. The test and hook failure paths remained observable in separate probes. [PR #329](https://github.com/gobikom/soul-skills/pull/329)
 - **[RESOLVED 2026-11-19] Self-hosted CI job budget**. PR #330 (`19e6666`) changed the test-job ceiling from 15 to 25 minutes. The exact-head job completed in 15 minutes 17 seconds with all 40 test files collected. Workflow parsing confirmed that the job ceiling was the only behavior change. [PR #330](https://github.com/gobikom/soul-skills/pull/330)
 
