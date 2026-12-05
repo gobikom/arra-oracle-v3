@@ -2,7 +2,7 @@
 title: PRP Framework
 type: wiki
 status: active
-updated: 2026-12-02
+updated: 2026-12-05
 oracle_entries: 28
 sources:
   - https://github.com/gobikom/prp-framework
@@ -122,7 +122,7 @@ prp-framework/
 | Fix loop | Two total reviews, including the input review | Open-ended review rounds | Blocking findings from R1 can use one fix and one re-review |
 | Monorepo | Auto-detect pnpm/Turborepo/Nx/Lerna + `--package` flag | Ignore monorepo structure | Real-world projects are often monorepos; scoping matters |
 | Push and review order (2026-11-21, [#263](https://github.com/gobikom/prp-framework/pull/263), squash 9f2a7e95) | `prp-implement` and `prp-pr` push the branch once, at the final head of a round; `prp-review-agents` may run while CI is still pending; `prp-pr` can open a batch PR (several `Fixes #n`, one commit per issue, hunk→issue map) | CI green before any review round (pre-review gate 2026-11-01); incremental pushes; one issue per PR | นุด ordered ship-faster: serial CI → review → fix cycles multiplied rounds. Nothing is weaker: the L2 marker stays bound to the reviewed head, a push during a round voids it, and merge still needs CI green and the clean linked round at the same head. Binding text is soul-orchestra merger-policy.yaml ([SO#1724](https://github.com/gobikom/soul-orchestra/pull/1724)) |
-| Advisory interrogate (2026-12-01, v2.15.0 — wiring [#299](https://github.com/gobikom/prp-framework/pull/299), bwrap runner [#298](https://github.com/gobikom/prp-framework/pull/298), release cut [#300](https://github.com/gobikom/prp-framework/pull/300) squash 18fd7e1, agent-devops#1456) | R1-only, selector-gated adversary pass in `prp-review-agents` Phase 2.0c: foreground pre step → bwrap-sandboxed `scripts/review/interrogate/run.sh` in the background (brief from `brief.md`) → foreground post step that re-hashes the round files; `--interrogate` forces, `--no-interrogate` disables. Any selector, sandbox or runner failure prints one `INTERROGATE: skipped/void/not run` line and the round continues; only a changed round file is FATAL | Default-off flag; blocking single call; posting the report as a review comment | นุด chose selector-gated auto in R1. Three blocks because the Bash tool caps at 10 min and run.sh can take 90. The report is advisory only — never posted, never part of Step C, never committed (ops#144) |
+| Static-only review (2026-12-04, v2.15.3 source metadata) | Review uses the static passes. The three former Interrogate entrypoints are fixed retirement notices. | Historical advisory pass introduced in v2.15.0 | The retirement closed agent-devops#1467. Source review and nine isolated inert invocations verified the boundary. [Retirement evidence](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433612778) · [Metadata verification](https://github.com/gobikom/prp-framework/pull/334#issuecomment-7413950656) |
 
 ## Known Issues
 
@@ -131,7 +131,7 @@ prp-framework/
 - `prp-review-agents` agents read absolute paths that resolve to main worktree, not PR worktree — verify findings with `git show <branch>:<file>` (feedback_worktree_agent_path)
 - Cross-repo invocation (`--project-dir`) not reliably parsed — use `cd` prefix + absolute path Edit as workaround
 - Adapters.yml is the most-changed file (12 changes) — merge conflicts common when multiple PRs touch it
-- **Release version sync is manual (2026-12-02, v2.15.2):** no CI check ties the CHANGELOG heading, the README version line and the Codex manifest `adapters/claude-code-plugin/plugins/prp-core/.codex-plugin/plugin.json` together. The manifest does not sit at the repo root. Tracked in [PRP #306](https://github.com/gobikom/prp-framework/issues/306). v2.15.1 ([#301](https://github.com/gobikom/prp-framework/pull/301): README documents the interrogate pass, Codex manifest 2.14.1 → 2.15.1, no behaviour change) and v2.15.2 ([#303](https://github.com/gobikom/prp-framework/pull/303): run-id.sh on macOS bash 3.2, issue [#302](https://github.com/gobikom/prp-framework/issues/302); [#304](https://github.com/gobikom/prp-framework/pull/304): 2.0c interrogate R2 Mediums; release notes [#305](https://github.com/gobikom/prp-framework/pull/305), squash ee003a14) are patch releases on top of v2.15.0.
+- **[RESOLVED] Release metadata parity** — CI runs `tests/scripts/release-versions.bats`, added by PRP #307, to compare the CHANGELOG heading, README version and Codex plugin manifest. PRP #334 updates those source fields to v2.15.3 and verifies parity on main. [PRP #306](https://github.com/gobikom/prp-framework/issues/306) · [PRP #307](https://github.com/gobikom/prp-framework/pull/307) · [v2.15.3 metadata](https://github.com/gobikom/prp-framework/pull/334)
 
 ## Patterns
 
