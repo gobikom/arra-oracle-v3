@@ -45,7 +45,7 @@ tags: [wiki, prp-framework, workflow, cross-tool]
 
 **Prompt-Run-Perfect** — cross-tool AI workflow framework for development, marketing, and business operations. Works with Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Cursor, and others. Every task follows the same loop: **Prompt** the AI with structured commands, **Run** the workflow through automated stages, **Perfect** the output via iterative review-fix cycles until quality gates pass.
 
-32 commands across 6 adapters (22 core + 4 marketing + 5 bot + 1 meta), auto-generated from canonical prompts to guarantee zero drift. Used by all agents in the Oracle family. Installed globally across all repos via `prp-install-all`.
+32 commands across 6 adapters (22 core + 4 marketing + 5 bot + 1 meta), generated from canonical prompts. `prp-install-all` installs the adapters across agent repositories. For the December 5 retirement check, the locally discovered Codex review skill was from cache version 2.14.1. [Local evidence](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433522970)
 
 ## Architecture
 
@@ -122,7 +122,7 @@ prp-framework/
 | Fix loop | Two total reviews, including the input review | Open-ended review rounds | Blocking findings from R1 can use one fix and one re-review |
 | Monorepo | Auto-detect pnpm/Turborepo/Nx/Lerna + `--package` flag | Ignore monorepo structure | Real-world projects are often monorepos; scoping matters |
 | Push and review order (2026-11-21, [#263](https://github.com/gobikom/prp-framework/pull/263), squash 9f2a7e95) | `prp-implement` and `prp-pr` push the branch once, at the final head of a round; `prp-review-agents` may run while CI is still pending; `prp-pr` can open a batch PR (several `Fixes #n`, one commit per issue, hunk→issue map) | CI green before any review round (pre-review gate 2026-11-01); incremental pushes; one issue per PR | นุด ordered ship-faster: serial CI → review → fix cycles multiplied rounds. Nothing is weaker: the L2 marker stays bound to the reviewed head, a push during a round voids it, and merge still needs CI green and the clean linked round at the same head. Binding text is soul-orchestra merger-policy.yaml ([SO#1724](https://github.com/gobikom/soul-orchestra/pull/1724)) |
-| Static-only review (2026-12-04, v2.15.3 source metadata) | Review uses the static passes. The three former Interrogate entrypoints are fixed retirement notices. | Historical advisory pass introduced in v2.15.0 | The retirement closed agent-devops#1467. Source review and nine isolated inert invocations verified the boundary. [Retirement evidence](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433612778) · [Metadata verification](https://github.com/gobikom/prp-framework/pull/334#issuecomment-7413950656) |
+| Static-only source review (2026-12-05) | The current source adapters use static passes. The three former Interrogate entrypoints return fixed retirement notices. | The advisory review pass shipped in v2.15.0. [Runner PR #298](https://github.com/gobikom/prp-framework/pull/298) · [Wiring #299](https://github.com/gobikom/prp-framework/pull/299) · [Release #300](https://github.com/gobikom/prp-framework/pull/300) | Retirement resolved agent-devops#1467 by removing the executable review path from source. Nine isolated inert checks verified the retirement. [Inert checks](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433522970) · [Closure](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433612778) |
 
 ## Known Issues
 
@@ -131,7 +131,12 @@ prp-framework/
 - `prp-review-agents` agents read absolute paths that resolve to main worktree, not PR worktree — verify findings with `git show <branch>:<file>` (feedback_worktree_agent_path)
 - Cross-repo invocation (`--project-dir`) not reliably parsed — use `cd` prefix + absolute path Edit as workaround
 - Adapters.yml is the most-changed file (12 changes) — merge conflicts common when multiple PRs touch it
-- **[RESOLVED] Release metadata parity** — CI runs `tests/scripts/release-versions.bats`, added by PRP #307, to compare the CHANGELOG heading, README version and Codex plugin manifest. PRP #334 updates those source fields to v2.15.3 and verifies parity on main. [PRP #306](https://github.com/gobikom/prp-framework/issues/306) · [PRP #307](https://github.com/gobikom/prp-framework/pull/307) · [v2.15.3 metadata](https://github.com/gobikom/prp-framework/pull/334)
+- **[RESOLVED] Release metadata parity** — CI runs `tests/scripts/release-versions.bats`, added by PRP #307, to compare the CHANGELOG heading, README version and Codex plugin manifest. PRP #334 updates those source fields to v2.15.3 and verifies parity on main. As checked December 5, v2.15.2 remains the latest published tag, and the v2.15.3 change is confined to source metadata. [PRP #306](https://github.com/gobikom/prp-framework/issues/306) · [PRP #307](https://github.com/gobikom/prp-framework/pull/307) · [Tagged versions](https://github.com/gobikom/prp-framework/tags) · [v2.15.3 source verification](https://github.com/gobikom/prp-framework/pull/334#issuecomment-7413950656)
+
+### Release history
+
+- v2.15.1 synchronized the README and plugin manifest. [PRP #301](https://github.com/gobikom/prp-framework/pull/301)
+- v2.15.2 included macOS Bash 3.2 run-ID compatibility and advisory review maintenance. [macOS #302](https://github.com/gobikom/prp-framework/issues/302) · [PRP #303](https://github.com/gobikom/prp-framework/pull/303) · [PRP #304](https://github.com/gobikom/prp-framework/pull/304) · [Release notes #305](https://github.com/gobikom/prp-framework/pull/305)
 
 ## Patterns
 
