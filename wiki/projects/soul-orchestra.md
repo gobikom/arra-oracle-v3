@@ -3,7 +3,7 @@ title: Soul Orchestra
 type: wiki
 status: active
 updated: 2026-12-05
-oracle_entries: 105
+oracle_entries: 104
 sources:
   - https://github.com/gobikom/soul-orchestra
 project: github.com/gobikom/soul-orchestra
@@ -133,7 +133,7 @@ soul-orchestra/
 
 The `infra-health-check` collector checks the trailing seven days of Chela prompt-cache read share. Incomplete records yield `CHECK_ERROR` with partial evidence, and an empty provider yields `SKIPPED`. The scheduled host run and isolated real-threshold, forced-threshold, and missing-log probes are recorded on the tracking issue. [SO #1819](https://github.com/gobikom/soul-orchestra/pull/1819) · [Rollout evidence](https://github.com/gobikom/agent-devops/issues/1485#issuecomment-7382021125) · [Scheduled evidence](https://github.com/gobikom/agent-devops/issues/1485#issuecomment-7385917240)
 
-The follow-up suppresses the cache recurrence shortcut when continuity cannot be established. Scheduled snapshots verified the threshold and partial-evidence behavior with `recurrence_unverified`. Delivery evidence for the report itself remains tracked separately. [SO #1830](https://github.com/gobikom/soul-orchestra/pull/1830) · [Live verification](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7401041921) · [Report delivery issue](https://github.com/gobikom/agent-devops/issues/1499)
+The follow-up suppresses the cache recurrence shortcut when continuity cannot be established. The isolated 99% probe recorded an observed partial share below the forced threshold, with `CHECK_ERROR` and no measured verdict. The scheduled Dec 4 11:15 ICT snapshot recorded `recurrence_unverified` and omitted the persistence count. That run's report delivery failed with exit 4 after errors on both adapters. Delivery evidence tied to a later run remains open. [SO #1830](https://github.com/gobikom/soul-orchestra/pull/1830) · [Forced probe](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7400013422) · [Scheduled snapshot](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7401041921) · [Delivery failure](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7401050760) · [Follow-up #1499](https://github.com/gobikom/agent-devops/issues/1499)
 
 ## Known Issues
 
