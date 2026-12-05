@@ -2,8 +2,8 @@
 title: Soul Orchestra
 type: wiki
 status: active
-updated: 2026-12-03
-oracle_entries: 104
+updated: 2026-12-05
+oracle_entries: 105
 sources:
   - https://github.com/gobikom/soul-orchestra
 project: github.com/gobikom/soul-orchestra
@@ -128,6 +128,12 @@ soul-orchestra/
 | Blocked tools enforcement | Prompt-level (CLAUDE.md section) | Engine-level MCP middleware | Prompt-level is sufficient for non-adversarial agents; engine enforcement deferred to Phase 2 |
 | Ship-faster policy (2026-11-21, [#1724](https://github.com/gobikom/soul-orchestra/pull/1724), squash 66e55745; supersedes #1721) | Review rounds and CI may run in parallel on the same head; push once per round; `merger_decision` BATCH PR item accepts a multi-issue PR when every issue is listed as `Fixes #n`, there is one commit per issue, every hunk maps to one issue, counted lines are ≤400, and no gate/crown-jewel/deploy/own-definition/security/parser path is touched; protocol line "Always `/prp-core:prp-plan` → `/prp-core:prp-implement <plan>`" | CI green before any review (pre-review gate 2026-11-01); one issue per PR | The order was never checked by merger or safe-merge: head binding (CI gate and linked round at the same head) is the gate, so this relaxes a convention, not a gate. Stop rule, tier clause, REVIEW CAP, CARRY-OVER and PR SIZE are unchanged. Deployed 2026-11-22 (deploy.py at 66e55745, identity regen run 44929990720) |
 | CI waste cuts (2026-11-29, epic [agent-devops#1457](https://github.com/gobikom/agent-devops/issues/1457)) | Draft PRs skip CI, and CI runs a fail-first pytest stage before the full suite ([#1788](https://github.com/gobikom/soul-orchestra/pull/1788), squash 14bf2e8e). The fail-first list is time-budgeted: `scripts/ci/gen-fail-first.py --budget-s 240 --workers 4` keeps only files measured within budget, so `test/ci-fail-first.txt` holds 6 files ([#1790](https://github.com/gobikom/soul-orchestra/pull/1790), squash e37632be). In auto-deploy-identity, the fast path prefetches `ls-remote` for agent homes in parallel ([#1789](https://github.com/gobikom/soul-orchestra/pull/1789), squash c6b48acf) | Full suite on every push, draft included; an unbudgeted fail-first list | Fail-first can only end a red job early. Every test file still runs once per green job (Invariant B), so the list affects latency, not correctness. The fail-first stage took 2:43 on ready run 46238537155, down from 12:55. `test_claude_md_budget.py` is left out of the list because it runs longer than 240 s; it is still caught by the full suite. Mediums tracked in [#1791](https://github.com/gobikom/soul-orchestra/issues/1791); identity AC3b still open on [#1786](https://github.com/gobikom/soul-orchestra/issues/1786) |
+
+### Chela prompt-cache monitoring (2026-12-05)
+
+The `infra-health-check` collector checks the trailing seven days of Chela prompt-cache read share. Incomplete records yield `CHECK_ERROR` with partial evidence, and an empty provider yields `SKIPPED`. The scheduled host run and isolated real-threshold, forced-threshold, and missing-log probes are recorded on the tracking issue. [SO #1819](https://github.com/gobikom/soul-orchestra/pull/1819) · [Rollout evidence](https://github.com/gobikom/agent-devops/issues/1485#issuecomment-7382021125) · [Scheduled evidence](https://github.com/gobikom/agent-devops/issues/1485#issuecomment-7385917240)
+
+The follow-up suppresses the cache recurrence shortcut when continuity cannot be established. Scheduled snapshots verified the threshold and partial-evidence behavior with `recurrence_unverified`. Delivery evidence for the report itself remains tracked separately. [SO #1830](https://github.com/gobikom/soul-orchestra/pull/1830) · [Live verification](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7401041921) · [Report delivery issue](https://github.com/gobikom/agent-devops/issues/1499)
 
 ## Known Issues
 
