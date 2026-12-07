@@ -311,8 +311,25 @@ curl -X POST http://localhost:47778/learn \
 ```json
 {
   "success": true,
-  "file": "ψ/memory/learnings/2026-01-03_new-learning.md",
-  "id": "learning_2026-01-03_new-learning"
+  "file": "ψ/memory/learnings/2026-01-03_new-learning-3f9a1c2e.md",
+  "id": "learning_2026-01-03_new-learning-3f9a1c2e"
+}
+```
+
+The name ends in the first 8 hex characters of the SHA-256 of the stored file (frontmatter, including
+`project` and `origin`, plus body). If a different learning already holds that name or id, the name
+uses 16, then all 64 hex characters, so different learnings never share a file or an id (a collision
+at all three lengths is an error). Sending content whose bytes equal the stored file stores nothing new
+and returns the existing learning with `"duplicate": true` (same `file` and `id`). If the stored row's
+file is missing, the call fails with an explicit error instead of reporting a duplicate. `POST /api/learn` and the `arra_learn` MCP tool still
+re-run the vector sync for a duplicate (it upserts by `id`), so their response carries `vector_synced`.
+
+```json
+{
+  "success": true,
+  "duplicate": true,
+  "file": "ψ/memory/learnings/2026-01-03_new-learning-3f9a1c2e.md",
+  "id": "learning_2026-01-03_new-learning-3f9a1c2e"
 }
 ```
 

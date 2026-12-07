@@ -33,6 +33,7 @@ export function registerKnowledgeRoutes(app: Hono) {
       if (!result.success) {
         return c.json(result, 400);
       }
+      // A duplicate (#140) is synced again: addDocuments upserts by id, so a failed first sync heals.
 
       let vectorStore = null;
       try {
@@ -67,6 +68,7 @@ export function registerKnowledgeRoutes(app: Hono) {
         return c.json({ ...result, vector_synced: false, vector_error: 'content read failed' });
       }
     } catch (error) {
+      console.error('[knowledge] /api/learn failed:', error instanceof Error ? error.message : String(error));
       return c.json({
         error: error instanceof Error ? error.message : 'Unknown error'
       }, 500);

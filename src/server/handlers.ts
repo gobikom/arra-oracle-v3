@@ -16,6 +16,7 @@ import { getVectorStoreByModel, ensureVectorStoreConnected, getEmbeddingModels, 
 import type { VectorStoreAdapter } from '../vector/types.ts';
 import { detectProject } from './project-detect.ts';
 import { coerceConcepts } from '../tools/learn.ts';
+import { renderLearning, storeLearning } from '../tools/learn-name.ts';
 
 // Use shared model-based vector store registry
 async function getVectorStore(model?: string): Promise<VectorStoreAdapter> {
@@ -1244,6 +1245,13 @@ export async function handleVectorStats(): Promise<{
   };
 }
 
+export interface LegacyLearnDeps {
+  db: typeof db;
+  sqlite: typeof sqlite;
+  repoRoot: string;
+  log: typeof logLearning;
+}
+
 /**
  * Add new pattern/learning to knowledge base
  * @param origin - 'mother' | 'arthur' | 'volt' | 'human' (null = universal)
@@ -1258,89 +1266,73 @@ export function handleLearn(
   project?: string,
   cwd?: string
 ) {
+  return learnWith({ db, sqlite, repoRoot: REPO_ROOT, log: logLearning }, pattern, source, concepts, origin, project, cwd);
+}
+
+/** handleLearn with its DB, repo root and log passed in (testable without the live DB). */
+export function learnWith(
+  deps: LegacyLearnDeps,
+  pattern: string,
+  source?: string,
+  concepts?: string[],
+  origin?: string,
+  project?: string,
+  cwd?: string
+) {
+  const { db, sqlite } = deps;
   // Auto-detect project from cwd if not explicitly specified
   const resolvedProject = (project ?? detectProject(cwd))?.toLowerCase() ?? null;
   const now = new Date();
   const dateStr = now.toISOString().split('T')[0]; // YYYY-MM-DD
-
-  // Generate slug from pattern (first 50 chars, alphanumeric + dash)
-  const slug = pattern
-    .substring(0, 50)
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
-
-  const filename = `${dateStr}_${slug}.md`;
-  const learningsDir = path.join(REPO_ROOT, 'ψ/memory/learnings');
-  fs.mkdirSync(learningsDir, { recursive: true });
-  const filePath = path.join(learningsDir, filename);
-
-  // Check if file already exists
-  if (fs.existsSync(filePath)) {
-    throw new Error(`File already exists: ${filename}`);
-  }
-
-  // Generate title from pattern
-  const title = pattern.split('\n')[0].substring(0, 80);
-
-  // Create frontmatter
-  const frontmatter = [
-    '---',
-    `title: ${title}`,
-    concepts && concepts.length > 0 ? `tags: [${concepts.join(', ')}]` : 'tags: []',
-    `created: ${dateStr}`,
-    `source: ${source || 'Oracle Learn'}`,
-    '---',
-    '',
-    `# ${title}`,
-    '',
-    pattern,
-    '',
-    '---',
-    '*Added via Oracle Learn*',
-    ''
-  ].join('\n');
-
-  // Write file
-  fs.writeFileSync(filePath, frontmatter, 'utf-8');
-
-  // Re-index the new file
-  const content = frontmatter;
-  const id = `learning_${dateStr}_${slug}`;
   const conceptsList = coerceConcepts(concepts);
 
-  // Insert into database with provenance using Drizzle
-  db.insert(oracleDocuments).values({
-    id,
-    type: 'learning',
-    sourceFile: `ψ/memory/learnings/${filename}`,
-    concepts: JSON.stringify(conceptsList),
-    createdAt: now.getTime(),
-    updatedAt: now.getTime(),
-    indexedAt: now.getTime(),
-    origin: origin || null,          // origin: null = universal/mother
-    project: resolvedProject || null, // project: null = universal (auto-detected from cwd)
-    createdBy: 'arra_learn'
-  }).run();
+  // #140: the same rendered file as tools/learn.ts createLearning, project and origin included
+  const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project: resolvedProject, origin });
 
-  // Insert into FTS (must use raw SQL - Drizzle doesn't support virtual tables)
-  sqlite.prepare(`
-    INSERT INTO oracle_fts (id, content, concepts)
-    VALUES (?, ?, ?)
-  `).run(
-    id,
-    content,
-    conceptsList.join(' ')
-  );
+  // #140: same naming, collision walk and exclusive write as tools/learn.ts createLearning
+  const learningsDir = path.join(deps.repoRoot, 'ψ/memory/learnings');
+  fs.mkdirSync(learningsDir, { recursive: true });
+
+  const stored = storeLearning({
+    dateStr,
+    pattern,
+    content: frontmatter,
+    locate: filename => ({ filePath: path.join(learningsDir, filename), sourceFile: `ψ/memory/learnings/${filename}` }),
+    resolve: f => path.isAbsolute(f) ? f : path.join(deps.repoRoot, f),
+    lookup: id => db.select({ sourceFile: oracleDocuments.sourceFile })
+      .from(oracleDocuments).where(eq(oracleDocuments.id, id)).get()?.sourceFile ?? null,
+    insert: (id, sourceFile) => sqlite.transaction(() => {
+      // Insert into database with provenance using Drizzle
+      db.insert(oracleDocuments).values({
+        id,
+        type: 'learning',
+        sourceFile,
+        concepts: JSON.stringify(conceptsList),
+        createdAt: now.getTime(),
+        updatedAt: now.getTime(),
+        indexedAt: now.getTime(),
+        origin: origin || null,          // origin: null = universal/mother
+        project: resolvedProject || null, // project: null = universal (auto-detected from cwd)
+        createdBy: 'arra_learn'
+      }).run();
+      // Insert into FTS (must use raw SQL - Drizzle doesn't support virtual tables)
+      sqlite.prepare(`
+        INSERT INTO oracle_fts (id, content, concepts)
+        VALUES (?, ?, ?)
+      `).run(id, frontmatter, conceptsList.join(' '));
+    })(),
+  });
+  const { id } = stored;
+  if (stored.duplicate) {
+    return { success: true, duplicate: true, file: stored.file, id };
+  }
 
   // Log the learning
-  logLearning(id, pattern, source || 'Oracle Learn', conceptsList);
+  deps.log(id, pattern, source || 'Oracle Learn', conceptsList);
 
   return {
     success: true,
-    file: `ψ/memory/learnings/${filename}`,
+    file: stored.file,
     id
   };
 }

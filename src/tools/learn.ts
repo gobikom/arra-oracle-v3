@@ -7,7 +7,9 @@
 
 import path from 'path';
 import fs from 'fs';
+import { eq } from 'drizzle-orm';
 import { oracleDocuments, learnLog } from '../db/schema.ts';
+import { renderLearning, storeLearning } from './learn-name.ts';
 import { detectProject } from '../server/project-detect.ts';
 import { getVaultPsiRoot } from '../vault/handler.ts';
 import type { ToolContext, ToolResponse, OracleLearnInput } from './types.ts';
@@ -143,6 +145,8 @@ export interface LearnDeps {
   db: ToolContext['db'];
   sqlite: ToolContext['sqlite'];
   repoRoot: string;
+  /** Test seam (#140): hex digest used for the learning name; sha256 when absent. */
+  hash?: (content: string) => string;
 }
 
 export interface LearnInput {
@@ -161,6 +165,8 @@ export interface LearnResultSuccess {
   ttl?: string;
   expires_at?: string;
   message: string;
+  /** Byte-identical content was already stored: nothing new was written (#140). */
+  duplicate?: true;
 }
 
 export interface LearnResultBlocked {
@@ -187,16 +193,6 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
   const now = new Date();
   const dateStr = now.toISOString().split('T')[0];
 
-  const slug = pattern
-    .substring(0, 50)
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
-
-  const filename = `${dateStr}_${slug}.md`;
-
   // Resolve vault root for central writes
   const vault = getVaultPsiRoot();
   if ('needsInit' in vault) console.error(`[Vault] ${vault.hint}`);
@@ -207,71 +203,57 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
     || detectProject(deps.repoRoot);
   const projectDir = (project || '_universal').toLowerCase();
 
-  let filePath: string;
-  let sourceFileRel: string;
-  if (vaultRoot) {
-    const dir = path.join(vaultRoot, projectDir, 'ψ', 'memory', 'learnings');
-    fs.mkdirSync(dir, { recursive: true });
-    filePath = path.join(dir, filename);
-    sourceFileRel = `${projectDir}/ψ/memory/learnings/${filename}`;
-  } else {
-    const dir = path.join(deps.repoRoot, 'ψ/memory/learnings');
-    fs.mkdirSync(dir, { recursive: true });
-    filePath = path.join(dir, filename);
-    sourceFileRel = `ψ/memory/learnings/${filename}`;
-  }
-
-  if (fs.existsSync(filePath)) {
-    throw new Error(`File already exists: ${filename}`);
-  }
-
   const title = pattern.split('\n')[0].substring(0, 80);
   const conceptsList = coerceConcepts(input.concepts);
   const ttlDays = parseTtl(ttl) ?? defaultTtlDays(title);
   const expiresAt = ttlDays ? now.getTime() + (ttlDays * 86400000) : null;
-  const frontmatter = [
-    '---',
-    `title: ${title}`,
-    conceptsList.length > 0 ? `tags: [${conceptsList.join(', ')}]` : 'tags: []',
-    `created: ${dateStr}`,
-    `source: ${source || 'Oracle Learn'}`,
-    ...(project ? [`project: ${project}`] : []),
-    ...(ttlDays ? [`ttl: ${ttlDays}d`] : []),
-    ...(expiresAt ? [`expires: ${new Date(expiresAt).toISOString().split('T')[0]}`] : []),
-    '---',
-    '',
-    `# ${title}`,
-    '',
+  const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project, origin, ttlDays, expiresAt });
+
+  // #140: the name carries the content hash; storeLearning walks longer hashes on a collision.
+  const dir = vaultRoot
+    ? path.join(vaultRoot, projectDir, 'ψ', 'memory', 'learnings')
+    : path.join(deps.repoRoot, 'ψ/memory/learnings');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const stored = storeLearning({
+    dateStr,
     pattern,
-    '',
-    '---',
-    '*Added via Oracle Learn*',
-    ''
-  ].join('\n');
+    content: frontmatter,
+    hash: deps.hash,
+    locate: filename => ({
+      filePath: path.join(dir, filename),
+      sourceFile: vaultRoot ? `${projectDir}/ψ/memory/learnings/${filename}` : `ψ/memory/learnings/${filename}`,
+    }),
+    // Repo-relative files start with ψ/; anything else was written under the vault root.
+    resolve: f => path.isAbsolute(f) ? f : path.join(f.startsWith('ψ/') || !vaultRoot ? deps.repoRoot : vaultRoot, f),
+    lookup: id => deps.db.select({ sourceFile: oracleDocuments.sourceFile })
+      .from(oracleDocuments).where(eq(oracleDocuments.id, id)).get()?.sourceFile ?? null,
+    insert: (id, sourceFile) => deps.sqlite.transaction(() => {
+      deps.db.insert(oracleDocuments).values({
+        id,
+        type: 'learning',
+        sourceFile,
+        concepts: JSON.stringify(conceptsList),
+        createdAt: now.getTime(),
+        updatedAt: now.getTime(),
+        indexedAt: now.getTime(),
+        origin: origin || null,
+        project,
+        createdBy: 'arra_learn',
+        expiresAt,
+        ttlDays,
+      }).run();
 
-  fs.writeFileSync(filePath, frontmatter, 'utf-8');
-
-  const id = `learning_${dateStr}_${slug}`;
-
-  deps.db.insert(oracleDocuments).values({
-    id,
-    type: 'learning',
-    sourceFile: sourceFileRel,
-    concepts: JSON.stringify(conceptsList),
-    createdAt: now.getTime(),
-    updatedAt: now.getTime(),
-    indexedAt: now.getTime(),
-    origin: origin || null,
-    project,
-    createdBy: 'arra_learn',
-    expiresAt,
-    ttlDays,
-  }).run();
-
-  deps.sqlite.prepare(`
-    INSERT INTO oracle_fts (id, content, concepts)
-    VALUES (?, ?, ?)
-  `).run(id, frontmatter, conceptsList.join(' '));
+      deps.sqlite.prepare(`
+        INSERT INTO oracle_fts (id, content, concepts)
+        VALUES (?, ?, ?)
+      `).run(id, frontmatter, conceptsList.join(' '));
+    })(),
+  });
+  const { id } = stored;
+  if (stored.duplicate) {
+    return { success: true, duplicate: true, file: stored.file, id, message: 'Identical learning already stored' };
+  }
 
   // Log the learning (was lost during createLearning refactor)
   try {
@@ -289,7 +271,7 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
 
   return {
     success: true,
-    file: sourceFileRel,
+    file: stored.file,
     id,
     ...(ttlDays ? { ttl: `${ttlDays}d`, expires_at: new Date(expiresAt!).toISOString() } : {}),
     message: `Pattern added to Oracle knowledge base${vaultRoot ? ' (vault)' : ''}${ttlDays ? ` (expires in ${ttlDays} days)` : ''}`,
@@ -358,6 +340,7 @@ export async function handleLearn(ctx: ToolContext, input: OracleLearnInput): Pr
     };
   }
 
+  // A duplicate (#140) is synced again: addDocuments upserts by id, so a failed first sync heals.
   let content: string;
   try {
     content = fs.readFileSync(
