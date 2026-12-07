@@ -119,7 +119,7 @@ Embedding models:
 | Storage format | Markdown files in ψ/ + SQLite index | Database-only | Files are git-trackable, human-readable, Obsidian-compatible |
 | Auth | Bearer token (MCP/HTTP) + OAuth 2.1 (Claude Desktop) | API key only | Claude Desktop can't send custom headers; OAuth solves this |
 | Supersede model | Soft-delete via supersede chain | Hard delete | "Nothing deleted, only superseded" — audit trail preserved |
-| Learning file name | `<date>_<slug>-<sha256[0:L]>.md`, L tried as 8, 16, 64; duplicate only when the stored bytes are byte-equal; a row whose file is missing is reported | Slug-only name; duplicate by id alone | Same-day same-prefix learnings collided ('File already exists') and the later learning was not stored (#140); 32-bit id equality dropped distinct content (#162); shipped in #165 / 0.5.2 |
+| Learning file name | `<date>_<slug>-<sha256[0:L]>.md`, L tried as 8, 16, 64; duplicate only when the stored bytes are byte-equal; a row whose file is missing is reported | Slug-only name; duplicate by id alone | Same-day same-prefix learnings collided ('File already exists') and the later learning was not stored (#140); 32-bit id equality dropped distinct content (#162); fixed in #165 (deployed at `8902d1a`, package 0.5.1); source version 0.5.2 set in the follow-up |
 
 ## Known Issues
 
