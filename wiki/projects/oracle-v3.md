@@ -2,8 +2,8 @@
 title: Oracle v3 (Arra)
 type: wiki
 status: active
-updated: 2026-10-03
-oracle_entries: 21
+updated: 2026-12-07
+oracle_entries: 22
 sources:
   - https://github.com/gobikom/arra-oracle-v3
 project: github.com/gobikom/arra-oracle-v3
@@ -119,6 +119,7 @@ Embedding models:
 | Storage format | Markdown files in ψ/ + SQLite index | Database-only | Files are git-trackable, human-readable, Obsidian-compatible |
 | Auth | Bearer token (MCP/HTTP) + OAuth 2.1 (Claude Desktop) | API key only | Claude Desktop can't send custom headers; OAuth solves this |
 | Supersede model | Soft-delete via supersede chain | Hard delete | "Nothing deleted, only superseded" — audit trail preserved |
+| Learning file name | <date>_<slug>-<sha256[0:L]>.md, L tried as 8, 16, 64; duplicate only when the stored bytes are byte-equal; a row whose file is missing is reported | Slug-only name; duplicate by id alone | Same-day same-prefix learnings collided and were dropped (#140); 32-bit id equality dropped distinct content (#162); shipped in #165 / 0.5.2 |
 
 ## Known Issues
 
