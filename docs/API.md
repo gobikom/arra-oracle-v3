@@ -311,8 +311,8 @@ curl -X POST http://localhost:47778/learn \
 ```json
 {
   "success": true,
-  "file": "ψ/memory/learnings/2026-01-03_new-learning.md",
-  "id": "learning_2026-01-03_new-learning"
+  "file": "ψ/memory/learnings/2026-01-03_new-learning-3f9a1c2e.md",
+  "id": "learning_2026-01-03_new-learning-3f9a1c2e"
 }
 ```
 

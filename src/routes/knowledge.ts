@@ -33,6 +33,10 @@ export function registerKnowledgeRoutes(app: Hono) {
       if (!result.success) {
         return c.json(result, 400);
       }
+      // Identical content was synced to the vector store when it was first stored (#140).
+      if (result.duplicate) {
+        return c.json(result);
+      }
 
       let vectorStore = null;
       try {
