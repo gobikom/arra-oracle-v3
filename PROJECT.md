@@ -103,6 +103,7 @@ src/routes/traces.ts:34:  app.get('/api/traces/:id', (c) => {
 | ORM | Drizzle | Prisma, raw SQL | type-safe + lightweight + SQLite FTS5 support ดี |
 | Auth | OAuth 2.1 + PKCE + static Bearer | API key only | Claude Desktop ไม่รองรับ custom headers ต้องใช้ OAuth flow |
 | MCP transport | stdio + Streamable HTTP | SSE | Streamable HTTP เป็น standard ใหม่ของ MCP, SSE deprecated |
+| Learning file name | <date>_<slug>-<sha256[0:L]>.md, L=8→16→64; duplicate iff stored bytes are byte-equal | slug-only name; duplicate by id alone | learnings with the same date and slug prefix collided and the later one was dropped (#140); a 32-bit id match dropped distinct content (#162 merger finding); fixed in #165 |
 
 ## Constraints & Gotchas
 
