@@ -22,6 +22,47 @@ export function learningSlug(pattern: string): string {
   return slug || 'learning';
 }
 
+export interface LearningDoc {
+  dateStr: string;
+  pattern: string;
+  concepts: string[];
+  source?: string;
+  project?: string | null;
+  origin?: string | null;
+  ttlDays?: number | null;
+  expiresAt?: number | null;
+}
+
+const oneLine = (v: string) => v.replace(/[\r\n]+/g, ' ');
+
+/**
+ * The learning file both writers store and hash. project and origin are part of it, so the same
+ * text stored for two projects or origins gets two names and two ids (#140).
+ */
+export function renderLearning(d: LearningDoc): string {
+  const title = d.pattern.split('\n')[0].substring(0, 80);
+  return [
+    '---',
+    `title: ${title}`,
+    d.concepts.length > 0 ? `tags: [${d.concepts.join(', ')}]` : 'tags: []',
+    `created: ${d.dateStr}`,
+    `source: ${d.source || 'Oracle Learn'}`,
+    ...(d.project ? [`project: ${oneLine(d.project)}`] : []),
+    ...(d.origin ? [`origin: ${oneLine(d.origin)}`] : []),
+    ...(d.ttlDays ? [`ttl: ${d.ttlDays}d`] : []),
+    ...(d.expiresAt ? [`expires: ${new Date(d.expiresAt).toISOString().split('T')[0]}`] : []),
+    '---',
+    '',
+    `# ${title}`,
+    '',
+    d.pattern,
+    '',
+    '---',
+    '*Added via Oracle Learn*',
+    '',
+  ].join('\n');
+}
+
 /** `<date>_<slug>-<sha256(content)[0:8]>`; the hash covers the full rendered file, frontmatter included. */
 export function learningName(dateStr: string, pattern: string, content: string): { filename: string; id: string } {
   const sha8 = createHash('sha256').update(content).digest('hex').slice(0, 8);

@@ -1,5 +1,5 @@
 /**
- * arra-oracle-v3#140: one test per boundary case B1-B10 (T1-T10).
+ * arra-oracle-v3#140: one test per boundary case B1-B10 (T1-T10), plus T11-T13 from review R1.
  * The vault resolver is a spy in every test and is checked before any write, so nothing reaches
  * the live vault; the DB and repo root are fresh temp paths per test.
  */
@@ -11,7 +11,9 @@ import path from 'path';
 import * as discovery from '../../vault/discovery.ts';
 import { getVaultPsiRoot } from '../../vault/handler.ts';
 import { createDatabase } from '../../db/index.ts';
-import { createLearning, type LearnDeps, type LearnInput, type LearnResultSuccess } from '../learn.ts';
+import { createLearning, handleLearn, type LearnDeps, type LearnInput, type LearnResultSuccess } from '../learn.ts';
+import type { ToolContext } from '../types.ts';
+import { learnWith } from '../../server/handlers.ts';
 import { learningName, learningSlug, storeLearning, writeLearningExclusive } from '../learn-name.ts';
 
 let tmp: string;
@@ -100,16 +102,16 @@ describe('arra_learn naming (#140)', () => {
     expect([files(), rows()]).toEqual([[], 2]);
   });
 
-  it('T7 (B7): one naming path for every writer', () => {
-    const c = '---\ntitle: t\n---\nbody\n';
-    expect(learningName('2026-12-07', 'Same', c)).toEqual(learningName('2026-12-07', 'Same', c));
-    const src = (rel: string) => fs.readFileSync(path.join(import.meta.dir, '../..', rel), 'utf-8');
-    for (const rel of ['tools/learn.ts', 'server/handlers.ts']) {
-      expect(src(rel)).toContain('learningName(');
-      expect(src(rel)).toContain('storeLearning(');
-      expect(src(rel)).not.toContain('File already exists');
-    }
-    expect(src('routes/knowledge.ts')).toContain('createLearning('); // HTTP route; MCP handleLearn wraps it too
+  it('T7 (B7): the legacy writer uses the same naming, render and duplicate path', () => {
+    const logged: string[] = [];
+    const legacy = (pattern: string, project?: string) =>
+      learnWith({ ...deps, log: (id: string) => { logged.push(id); } }, pattern, 'src', ['x'], undefined, project);
+    const a = legacy(`${P}legacy`, 'owner/a');
+    expect(a.id).toBe(`learning_${path.basename(a.file, '.md')}`);
+    expect(path.basename(a.file)).toMatch(new RegExp(`^\\d{4}-\\d{2}-\\d{2}_${learningSlug(`${P}legacy`)}-[0-9a-f]{8}\\.md$`));
+    expect(fs.readFileSync(path.join(deps.repoRoot, a.file), 'utf-8')).toContain('\nproject: owner/a\n');
+    expect(legacy(`${P}legacy`, 'owner/a')).toMatchObject({ duplicate: true, file: a.file, id: a.id });
+    expect([files().length, rows(), logged]).toEqual([1, 1, [a.id]]);
   });
 
   it('T8 (B8): different bytes at the name: explicit throw, nothing inserted, file unchanged', () => {
@@ -135,5 +137,33 @@ describe('arra_learn naming (#140)', () => {
     learn({ pattern: 'old slug' });
     learn({ pattern: `${P}new` });
     expect([fs.readFileSync(old, 'utf-8'), fs.statSync(old).mtimeMs, files().length]).toEqual(['old body', past.getTime(), 3]);
+  });
+
+  it('T11: the FTS insert fails: the oracle_documents row rolls back, the file is removed, the error is rethrown', () => {
+    deps.sqlite.exec('DROP TABLE oracle_fts');
+    expect(() => learn({ pattern: `${P}fts` })).toThrow(/oracle_fts/);
+    expect([files(), rows()]).toEqual([[], 0]);
+  });
+
+  it('T12: a duplicate is synced to the vector store again, so a failed first sync heals', async () => {
+    const added: string[] = [];
+    const vectorStore = { addDocuments: async (docs: { id: string }[]) => { added.push(...docs.map(d => d.id)); } };
+    const ctx = (vectorStatus: string) => ({ ...deps, vectorStore, vectorStatus, version: 't' }) as unknown as ToolContext;
+    const call = async (status: string) => JSON.parse((await handleLearn(ctx(status), { pattern: `${P}vec` })).content[0].text);
+    const first = await call('unavailable');
+    expect(first).toMatchObject({ vector_synced: false });
+    const again = await call('connected');
+    expect(again).toMatchObject({ duplicate: true, id: first.id, vector_synced: true });
+    expect([added, rows()]).toEqual([[first.id], 1]);
+  });
+
+  it('T13: the same text in two projects gives two ids, through both writers', () => {
+    const a = learn({ pattern: `${P}twin`, project: 'owner/a' }), b = learn({ pattern: `${P}twin`, project: 'owner/b' });
+    const o = learn({ pattern: `${P}twin`, project: 'owner/a', origin: 'volt' });
+    const legacy = (project: string) => learnWith({ ...deps, log: () => {} }, `${P}twin-legacy`, undefined, undefined, undefined, project);
+    const c = legacy('owner/a'), d = legacy('owner/b');
+    expect(new Set([a.id, b.id, o.id, c.id, d.id]).size).toBe(5);
+    expect([a, b, o, c, d].map(r => (r as { duplicate?: true }).duplicate)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect([files().length, rows()]).toEqual([5, 5]);
   });
 });

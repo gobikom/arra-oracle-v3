@@ -9,7 +9,7 @@ import path from 'path';
 import fs from 'fs';
 import { eq } from 'drizzle-orm';
 import { oracleDocuments, learnLog } from '../db/schema.ts';
-import { learningName, storeLearning } from './learn-name.ts';
+import { learningName, renderLearning, storeLearning } from './learn-name.ts';
 import { detectProject } from '../server/project-detect.ts';
 import { getVaultPsiRoot } from '../vault/handler.ts';
 import type { ToolContext, ToolResponse, OracleLearnInput } from './types.ts';
@@ -205,25 +205,7 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
   const conceptsList = coerceConcepts(input.concepts);
   const ttlDays = parseTtl(ttl) ?? defaultTtlDays(title);
   const expiresAt = ttlDays ? now.getTime() + (ttlDays * 86400000) : null;
-  const frontmatter = [
-    '---',
-    `title: ${title}`,
-    conceptsList.length > 0 ? `tags: [${conceptsList.join(', ')}]` : 'tags: []',
-    `created: ${dateStr}`,
-    `source: ${source || 'Oracle Learn'}`,
-    ...(project ? [`project: ${project}`] : []),
-    ...(ttlDays ? [`ttl: ${ttlDays}d`] : []),
-    ...(expiresAt ? [`expires: ${new Date(expiresAt).toISOString().split('T')[0]}`] : []),
-    '---',
-    '',
-    `# ${title}`,
-    '',
-    pattern,
-    '',
-    '---',
-    '*Added via Oracle Learn*',
-    ''
-  ].join('\n');
+  const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project, origin, ttlDays, expiresAt });
 
   // #140: the name carries the content hash, so distinct learnings never collide.
   const { filename, id } = learningName(dateStr, pattern, frontmatter);
@@ -359,11 +341,7 @@ export async function handleLearn(ctx: ToolContext, input: OracleLearnInput): Pr
     };
   }
 
-  // Identical content was synced to the vector store when it was first stored (#140).
-  if (result.duplicate) {
-    return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
-  }
-
+  // A duplicate (#140) is synced again: addDocuments upserts by id, so a failed first sync heals.
   let content: string;
   try {
     content = fs.readFileSync(

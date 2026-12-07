@@ -16,7 +16,7 @@ import { getVectorStoreByModel, ensureVectorStoreConnected, getEmbeddingModels, 
 import type { VectorStoreAdapter } from '../vector/types.ts';
 import { detectProject } from './project-detect.ts';
 import { coerceConcepts } from '../tools/learn.ts';
-import { learningName, storeLearning } from '../tools/learn-name.ts';
+import { learningName, renderLearning, storeLearning } from '../tools/learn-name.ts';
 
 // Use shared model-based vector store registry
 async function getVectorStore(model?: string): Promise<VectorStoreAdapter> {
@@ -1245,6 +1245,13 @@ export async function handleVectorStats(): Promise<{
   };
 }
 
+export interface LegacyLearnDeps {
+  db: typeof db;
+  sqlite: typeof sqlite;
+  repoRoot: string;
+  log: typeof logLearning;
+}
+
 /**
  * Add new pattern/learning to knowledge base
  * @param origin - 'mother' | 'arthur' | 'volt' | 'human' (null = universal)
@@ -1259,39 +1266,35 @@ export function handleLearn(
   project?: string,
   cwd?: string
 ) {
+  return learnWith({ db, sqlite, repoRoot: REPO_ROOT, log: logLearning }, pattern, source, concepts, origin, project, cwd);
+}
+
+/** handleLearn with its DB, repo root and log passed in (testable without the live DB). */
+export function learnWith(
+  deps: LegacyLearnDeps,
+  pattern: string,
+  source?: string,
+  concepts?: string[],
+  origin?: string,
+  project?: string,
+  cwd?: string
+) {
+  const { db, sqlite } = deps;
   // Auto-detect project from cwd if not explicitly specified
   const resolvedProject = (project ?? detectProject(cwd))?.toLowerCase() ?? null;
   const now = new Date();
   const dateStr = now.toISOString().split('T')[0]; // YYYY-MM-DD
+  const conceptsList = coerceConcepts(concepts);
 
-  // Generate title from pattern
-  const title = pattern.split('\n')[0].substring(0, 80);
-
-  // Create frontmatter
-  const frontmatter = [
-    '---',
-    `title: ${title}`,
-    concepts && concepts.length > 0 ? `tags: [${concepts.join(', ')}]` : 'tags: []',
-    `created: ${dateStr}`,
-    `source: ${source || 'Oracle Learn'}`,
-    '---',
-    '',
-    `# ${title}`,
-    '',
-    pattern,
-    '',
-    '---',
-    '*Added via Oracle Learn*',
-    ''
-  ].join('\n');
+  // #140: the same rendered file as tools/learn.ts createLearning, project and origin included
+  const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project: resolvedProject, origin });
 
   // #140: same naming and exclusive write as tools/learn.ts createLearning
   const { filename, id } = learningName(dateStr, pattern, frontmatter);
-  const learningsDir = path.join(REPO_ROOT, 'ψ/memory/learnings');
+  const learningsDir = path.join(deps.repoRoot, 'ψ/memory/learnings');
   fs.mkdirSync(learningsDir, { recursive: true });
   const filePath = path.join(learningsDir, filename);
   const sourceFile = `ψ/memory/learnings/${filename}`;
-  const conceptsList = coerceConcepts(concepts);
 
   const stored = storeLearning({
     filePath,
@@ -1325,7 +1328,7 @@ export function handleLearn(
   }
 
   // Log the learning
-  logLearning(id, pattern, source || 'Oracle Learn', conceptsList);
+  deps.log(id, pattern, source || 'Oracle Learn', conceptsList);
 
   return {
     success: true,
