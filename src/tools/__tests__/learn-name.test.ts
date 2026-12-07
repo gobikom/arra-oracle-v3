@@ -1,5 +1,6 @@
 /**
- * arra-oracle-v3#140: one test per boundary case B1-B10 (T1-T10), plus T11-T13 from review R1.
+ * arra-oracle-v3#140: one test per boundary case B1-B10 (T1-T10), T11-T13 from #162 review R1,
+ * and T14-T17 for the byte-compared collision walk (plan Amendment 12:45).
  * The vault resolver is a spy in every test and is checked before any write, so nothing reaches
  * the live vault; the DB and repo root are fresh temp paths per test.
  */
@@ -14,7 +15,7 @@ import { createDatabase } from '../../db/index.ts';
 import { createLearning, handleLearn, type LearnDeps, type LearnInput, type LearnResultSuccess } from '../learn.ts';
 import type { ToolContext } from '../types.ts';
 import { learnWith } from '../../server/handlers.ts';
-import { learningName, learningSlug, storeLearning, writeLearningExclusive } from '../learn-name.ts';
+import { HASH_LENGTHS, LearningFileMissingError, learningSlug, storeLearning, writeLearningExclusive, type StoreLearningOps } from '../learn-name.ts';
 
 let tmp: string;
 let deps: LearnDeps;
@@ -36,6 +37,15 @@ function learn(input: LearnInput, d = deps): LearnResultSuccess {
   return r;
 }
 const constraint = () => Object.assign(new Error('UNIQUE constraint failed: oracle_documents.id'), { code: 'SQLITE_CONSTRAINT_PRIMARYKEY' });
+/** storeLearning over files in tmp and an in-memory id → source_file map. */
+function store(content: string, rowsById: Map<string, string>, over: Partial<StoreLearningOps> = {}) {
+  return storeLearning({ dateStr: '2026-12-07', pattern: 'p', content,
+    locate: filename => ({ filePath: path.join(tmp, filename), sourceFile: filename }),
+    resolve: f => path.join(tmp, f),
+    lookup: id => rowsById.get(id) ?? null,
+    insert: (id, f) => { rowsById.set(id, f); }, ...over });
+}
+const ids = (r: { id: string }[]) => r.map(x => x.id.slice(x.id.lastIndexOf('-') + 1));
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-name-'));
@@ -74,13 +84,15 @@ describe('arra_learn naming (#140)', () => {
   it('T4 (B4): concurrent identical calls: duplicate, and the stored file is never removed', () => {
     const f = path.join(tmp, 'x.md');
     expect([writeLearningExclusive(f, 'b'), writeLearningExclusive(f, 'b')]).toEqual(['created', 'identical']);
-    // Loser (file is the winner's) and winner (created its file, lost the insert race): both keep the file.
-    for (const name of ['x.md', 'y.md']) {
-      let stored: string | null = null;
-      const r = storeLearning({ filePath: path.join(tmp, name), sourceFile: name, content: 'b',
-        lookup: () => stored, insert: () => { stored = name; throw constraint(); } });
-      expect(r).toEqual({ duplicate: true, file: name });
-      expect(fs.readFileSync(path.join(tmp, name), 'utf-8')).toBe('b');
+    // The winner stores between our lookup and our insert, at our file (loser) or at its own (winner's file kept).
+    for (const winnerFile of [null, 'w.md']) {
+      const rowsById = new Map<string, string>();
+      if (winnerFile) fs.writeFileSync(path.join(tmp, winnerFile), 'b');
+      const r = store('b', rowsById, { insert: (id, f) => { rowsById.set(id, winnerFile ?? f); throw constraint(); } });
+      expect(r).toMatchObject({ duplicate: true, file: winnerFile ?? r.file });
+      expect(fs.readFileSync(path.join(tmp, r.file), 'utf-8')).toBe('b');
+      expect(fs.readdirSync(tmp).filter(n => n.startsWith('2026')).length).toBe(winnerFile ? 0 : 1);
+      if (!winnerFile) fs.unlinkSync(path.join(tmp, r.file));
     }
   });
 
@@ -90,15 +102,16 @@ describe('arra_learn naming (#140)', () => {
     expect([files().length, rows()]).toEqual([2, 2]);
   });
 
-  it('T6 (B6): vault projects get distinct names; content stored under another dir is a duplicate, no file', () => {
+  it('T6 (B6): vault projects get distinct names; a vault duplicate compares the vault file; unreadable is explicit', () => {
     const vault = path.join(tmp, 'vault');
     useVault(vault);
     const a = learn({ pattern: `${P}shared`, project: 'owner/a' }), b = learn({ pattern: `${P}shared`, project: 'owner/b' });
     expect(a.id).not.toBe(b.id);
     expect(a.file.startsWith('github.com/owner/a/')).toBe(true);
     for (const r of [a, b]) expect(fs.existsSync(path.join(vault, r.file))).toBe(true);
-    useVault(null); // same rendered content, now resolved to the repo root
     expect(learn({ pattern: `${P}shared`, project: 'owner/a' })).toMatchObject({ duplicate: true, id: a.id, file: a.file });
+    useVault(null); // same rendered content, but the stored vault file is not reachable from here
+    expect(() => learn({ pattern: `${P}shared`, project: 'owner/a' })).toThrow(LearningFileMissingError);
     expect([files(), rows()]).toEqual([[], 2]);
   });
 
@@ -114,13 +127,14 @@ describe('arra_learn naming (#140)', () => {
     expect([files().length, rows(), logged]).toEqual([1, 1, [a.id]]);
   });
 
-  it('T8 (B8): different bytes at the name: explicit throw, nothing inserted, file unchanged', () => {
-    const f = path.join(tmp, 'z.md');
-    fs.writeFileSync(f, 'theirs');
-    let inserted = false;
-    expect(() => storeLearning({ filePath: f, sourceFile: 'z.md', content: 'mine', lookup: () => null,
-      insert: () => { inserted = true; } })).toThrow(/different content: z\.md/);
-    expect([inserted, fs.readFileSync(f, 'utf-8')]).toEqual([false, 'theirs']);
+  it('T8 (B8): different bytes at the name: never overwritten, next hash length; a partial write throws', () => {
+    const probe = store('mine', new Map());
+    fs.writeFileSync(path.join(tmp, probe.file), 'theirs'); // an orphan file with no row holds our L=8 name
+    const rowsById = new Map<string, string>();
+    const r = store('mine', rowsById);
+    expect([r.duplicate, ids([probe, r]).map(h => h.length), fs.readFileSync(path.join(tmp, probe.file), 'utf-8')]).toEqual([false, [8, 16], 'theirs']);
+    fs.writeFileSync(path.join(tmp, probe.file), 'mi'); // a prefix of ours: a concurrent write in progress
+    expect(() => store('mine', new Map())).toThrow(/being written by another call, retry/);
   });
 
   it('T9 (B9): the insert fails after this call created the file: file removed, error rethrown', () => {
@@ -165,5 +179,46 @@ describe('arra_learn naming (#140)', () => {
     expect(new Set([a.id, b.id, o.id, c.id, d.id]).size).toBe(5);
     expect([a, b, o, c, d].map(r => (r as { duplicate?: true }).duplicate)).toEqual([undefined, undefined, undefined, undefined, undefined]);
     expect([files().length, rows()]).toEqual([5, 5]);
+  });
+  it('T14: forced L=8 collision: B lands at L=16, A untouched, both re-submissions are duplicates', () => {
+    const hash = (c: string) => 'aaaaaaaa' + (c.includes('doc-A') ? '1' : '2').repeat(56);
+    const d = { ...deps, hash };
+    const a = learn({ pattern: `${P}doc-A` }, d), b = learn({ pattern: `${P}doc-B` }, d);
+    const aBytes = fs.readFileSync(path.join(deps.repoRoot, a.file), 'utf-8');
+    expect(ids([a, b])).toEqual(['aaaaaaaa', 'aaaaaaaa22222222']);
+    expect([a.duplicate, b.duplicate, files().length, rows()]).toEqual([undefined, undefined, 2, 2]);
+    expect(learn({ pattern: `${P}doc-B` }, d)).toMatchObject({ duplicate: true, id: b.id, file: b.file });
+    expect(learn({ pattern: `${P}doc-A` }, d)).toMatchObject({ duplicate: true, id: a.id, file: a.file });
+    expect([fs.readFileSync(path.join(deps.repoRoot, a.file), 'utf-8'), files().length, rows()]).toEqual([aBytes, 2, 2]);
+  });
+
+  it('T15: a concurrent winner stores different bytes under our L=8 id: ours is removed there and stored at L=16', () => {
+    fs.writeFileSync(path.join(tmp, 'other.md'), 'theirs');
+    const rowsById = new Map<string, string>();
+    let first = true;
+    const r = store('mine', rowsById, { insert: (id, f) => {
+      if (first) { first = false; rowsById.set(id, 'other.md'); throw constraint(); }
+      rowsById.set(id, f);
+    } });
+    expect([r.duplicate, ids([r])[0].length, rowsById.size]).toEqual([false, 16, 2]);
+    expect(fs.readdirSync(tmp).filter(n => n.endsWith('.md')).sort()).toEqual([r.file, 'other.md'].sort()); // our L=8 file is gone, theirs kept
+    expect(fs.readFileSync(path.join(tmp, 'other.md'), 'utf-8')).toBe('theirs');
+  });
+
+  it('T16: the row exists but its file is missing: explicit LearningFileMissingError, never duplicate (#164)', () => {
+    const a = learn({ pattern: `${P}gone` });
+    fs.unlinkSync(path.join(deps.repoRoot, a.file));
+    const err = (() => { try { learn({ pattern: `${P}gone` }); } catch (e) { return e; } })();
+    expect(err).toBeInstanceOf(LearningFileMissingError);
+    expect(err).toMatchObject({ id: a.id, file: a.file });
+    expect([files(), rows()]).toEqual([[], 1]);
+  });
+
+  it('T17: different bytes at every hash length: explicit throw, nothing written, no orphan', () => {
+    const d = { ...deps, hash: () => 'f'.repeat(64) };
+    const stored = ['one', 'two', 'three'].map(x => learn({ pattern: `${P}${x}` }, d));
+    expect(ids(stored).map(h => h.length)).toEqual([...HASH_LENGTHS]);
+    expect(() => learn({ pattern: `${P}four` }, d)).toThrow(/at every hash length \(8, 16, 64\)/);
+    expect([files().length, rows()]).toEqual([3, 3]);
   });
 });

@@ -2,7 +2,7 @@
  * Learning naming and exclusive write, shared by both arra_learn writers (arra-oracle-v3#140).
  *
  * Invariant: learnings whose rendered content differs never share a filename or an id; byte-identical
- * content is reported as a duplicate and never makes a second file or row.
+ * content is reported as a duplicate and never makes a second file or row. See storeLearning.
  * `id === 'learning_' + basename(file, '.md')`, as src/indexer/parser.ts derives it on reindex.
  */
 
@@ -63,62 +63,110 @@ export function renderLearning(d: LearningDoc): string {
   ].join('\n');
 }
 
-/** `<date>_<slug>-<sha256(content)[0:8]>`; the hash covers the full rendered file, frontmatter included. */
-export function learningName(dateStr: string, pattern: string, content: string): { filename: string; id: string } {
-  const sha8 = createHash('sha256').update(content).digest('hex').slice(0, 8);
-  const base = `${dateStr}_${learningSlug(pattern)}-${sha8}`;
+const sha256 = (content: string): string => createHash('sha256').update(content).digest('hex');
+
+/** Hash prefix lengths tried in order; 8 is the name every learning got before the walk (#140). */
+export const HASH_LENGTHS = [8, 16, 64] as const;
+
+/** `<date>_<slug>-<sha256(content)[0:len]>`; the hash covers the full rendered file, frontmatter included. */
+export function learningName(dateStr: string, pattern: string, content: string, len = 8, hash = sha256): { filename: string; id: string } {
+  const base = `${dateStr}_${learningSlug(pattern)}-${hash(content).slice(0, len)}`;
   return { filename: `${base}.md`, id: `learning_${base}` };
 }
 
-/** O_EXCL create. Same bytes already there → `identical`; different bytes throw, never overwrite. */
-export function writeLearningExclusive(filePath: string, content: string): 'created' | 'identical' {
+/**
+ * O_EXCL create. Same bytes already there → `identical`; other bytes → `different`, never overwritten.
+ * Existing bytes that are a strict prefix of ours are taken as a concurrent write still in progress: throw.
+ */
+export function writeLearningExclusive(filePath: string, content: string): 'created' | 'identical' | 'different' {
   try {
     fs.writeFileSync(filePath, content, { encoding: 'utf-8', flag: 'wx' });
     return 'created';
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
-  if (fs.readFileSync(filePath).equals(Buffer.from(content, 'utf-8'))) return 'identical';
-  throw new Error(`Learning name collision with different content: ${path.basename(filePath)}`);
+  const mine = Buffer.from(content, 'utf-8'), there = fs.readFileSync(filePath);
+  if (there.equals(mine)) return 'identical';
+  if (there.length < mine.length && mine.subarray(0, there.length).equals(there)) {
+    throw new Error(`Learning file is being written by another call, retry: ${path.basename(filePath)}`);
+  }
+  return 'different';
+}
+
+/** A row holds the id, but its file cannot be read, so its bytes cannot be compared (#164). */
+export class LearningFileMissingError extends Error {
+  constructor(readonly id: string, readonly file: string, options?: { cause?: unknown }) {
+    super(`Learning ${id} is stored, but its file ${file} is missing or unreadable; not stored again`, options);
+    this.name = 'LearningFileMissingError';
+  }
 }
 
 const isConstraintError = (e: unknown): boolean =>
   /^SQLITE_CONSTRAINT/.test(String((e as { code?: unknown })?.code)) || (e instanceof Error && /constraint failed/i.test(e.message));
 
 export interface StoreLearningOps {
-  filePath: string;
-  sourceFile: string;
+  dateStr: string;
+  pattern: string;
   content: string;
+  /** Absolute path and stored source_file for a candidate filename. */
+  locate: (filename: string) => { filePath: string; sourceFile: string };
+  /** Absolute path of a stored row's source_file. */
+  resolve: (sourceFile: string) => string;
   /** The stored row's source_file for this id, or null when the id is not stored. */
-  lookup: () => string | null;
+  lookup: (id: string) => string | null;
   /** All row inserts for the learning, in one transaction. */
-  insert: () => void;
+  insert: (id: string, sourceFile: string) => void;
+  /** Test seam: hex digest of the content. */
+  hash?: (content: string) => string;
+}
+
+function removeCreated(filePath: string): void {
+  try {
+    fs.unlinkSync(filePath);
+  } catch (unlinkErr) {
+    console.error(`[learn] Failed to remove ${filePath} after a failed insert:`,
+      unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr));
+  }
 }
 
 /**
- * Id already stored → duplicate before any write. Else exclusive write, then the inserts.
+ * Invariant: `duplicate` iff a stored learning with the candidate id has byte-equal stored bytes.
+ * Other bytes at an id or a filename are a hash-prefix collision: try the next length in HASH_LENGTHS,
+ * never overwrite. A row whose file cannot be read throws LearningFileMissingError, never `duplicate`.
  * A failed insert removes the file only when this call created it and no stored row points at it.
  */
-export function storeLearning(ops: StoreLearningOps): { duplicate: false } | { duplicate: true; file: string } {
-  const stored = ops.lookup();
-  if (stored !== null) return { duplicate: true, file: stored };
-
-  const write = writeLearningExclusive(ops.filePath, ops.content);
-  try {
-    ops.insert();
-    return { duplicate: false };
-  } catch (e) {
-    // A concurrent call stored the same id first.
-    const winner = isConstraintError(e) ? ops.lookup() : null;
-    if (write === 'created' && winner !== ops.sourceFile) {
-      try {
-        fs.unlinkSync(ops.filePath);
-      } catch (unlinkErr) {
-        console.error(`[learn] Failed to remove ${ops.filePath} after a failed insert:`,
-          unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr));
-      }
+export function storeLearning(ops: StoreLearningOps): { duplicate: boolean; id: string; file: string } {
+  const mine = Buffer.from(ops.content, 'utf-8');
+  const sameAsStored = (id: string, file: string): boolean => {
+    let stored: Buffer;
+    try {
+      stored = fs.readFileSync(ops.resolve(file));
+    } catch (cause) {
+      throw new LearningFileMissingError(id, file, { cause });
     }
-    if (winner !== null) return { duplicate: true, file: winner };
-    throw e;
+    return stored.equals(mine);
+  };
+
+  for (const len of HASH_LENGTHS) {
+    const { filename, id } = learningName(ops.dateStr, ops.pattern, ops.content, len, ops.hash);
+    const { filePath, sourceFile } = ops.locate(filename);
+    const stored = ops.lookup(id);
+    if (stored !== null) {
+      if (sameAsStored(id, stored)) return { duplicate: true, id, file: stored };
+      continue;
+    }
+    const write = writeLearningExclusive(filePath, ops.content);
+    if (write === 'different') continue;
+    try {
+      ops.insert(id, sourceFile);
+      return { duplicate: false, id, file: sourceFile };
+    } catch (e) {
+      // A concurrent call stored this id first.
+      const winner = isConstraintError(e) ? ops.lookup(id) : null;
+      if (write === 'created' && winner !== sourceFile) removeCreated(filePath);
+      if (winner === null) throw e;
+      if (sameAsStored(id, winner)) return { duplicate: true, id, file: winner };
+    }
   }
+  throw new Error(`Learning name collision with different content at every hash length (${HASH_LENGTHS.join(', ')}): ${learningSlug(ops.pattern)}`);
 }

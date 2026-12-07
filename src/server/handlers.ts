@@ -16,7 +16,7 @@ import { getVectorStoreByModel, ensureVectorStoreConnected, getEmbeddingModels, 
 import type { VectorStoreAdapter } from '../vector/types.ts';
 import { detectProject } from './project-detect.ts';
 import { coerceConcepts } from '../tools/learn.ts';
-import { learningName, renderLearning, storeLearning } from '../tools/learn-name.ts';
+import { renderLearning, storeLearning } from '../tools/learn-name.ts';
 
 // Use shared model-based vector store registry
 async function getVectorStore(model?: string): Promise<VectorStoreAdapter> {
@@ -1289,20 +1289,19 @@ export function learnWith(
   // #140: the same rendered file as tools/learn.ts createLearning, project and origin included
   const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project: resolvedProject, origin });
 
-  // #140: same naming and exclusive write as tools/learn.ts createLearning
-  const { filename, id } = learningName(dateStr, pattern, frontmatter);
+  // #140: same naming, collision walk and exclusive write as tools/learn.ts createLearning
   const learningsDir = path.join(deps.repoRoot, 'ψ/memory/learnings');
   fs.mkdirSync(learningsDir, { recursive: true });
-  const filePath = path.join(learningsDir, filename);
-  const sourceFile = `ψ/memory/learnings/${filename}`;
 
   const stored = storeLearning({
-    filePath,
-    sourceFile,
+    dateStr,
+    pattern,
     content: frontmatter,
-    lookup: () => db.select({ sourceFile: oracleDocuments.sourceFile })
+    locate: filename => ({ filePath: path.join(learningsDir, filename), sourceFile: `ψ/memory/learnings/${filename}` }),
+    resolve: f => path.isAbsolute(f) ? f : path.join(deps.repoRoot, f),
+    lookup: id => db.select({ sourceFile: oracleDocuments.sourceFile })
       .from(oracleDocuments).where(eq(oracleDocuments.id, id)).get()?.sourceFile ?? null,
-    insert: () => sqlite.transaction(() => {
+    insert: (id, sourceFile) => sqlite.transaction(() => {
       // Insert into database with provenance using Drizzle
       db.insert(oracleDocuments).values({
         id,
@@ -1323,6 +1322,7 @@ export function learnWith(
       `).run(id, frontmatter, conceptsList.join(' '));
     })(),
   });
+  const { id } = stored;
   if (stored.duplicate) {
     return { success: true, duplicate: true, file: stored.file, id };
   }
@@ -1332,7 +1332,7 @@ export function learnWith(
 
   return {
     success: true,
-    file: `ψ/memory/learnings/${filename}`,
+    file: stored.file,
     id
   };
 }

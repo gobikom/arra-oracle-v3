@@ -9,7 +9,7 @@ import path from 'path';
 import fs from 'fs';
 import { eq } from 'drizzle-orm';
 import { oracleDocuments, learnLog } from '../db/schema.ts';
-import { learningName, renderLearning, storeLearning } from './learn-name.ts';
+import { renderLearning, storeLearning } from './learn-name.ts';
 import { detectProject } from '../server/project-detect.ts';
 import { getVaultPsiRoot } from '../vault/handler.ts';
 import type { ToolContext, ToolResponse, OracleLearnInput } from './types.ts';
@@ -145,6 +145,8 @@ export interface LearnDeps {
   db: ToolContext['db'];
   sqlite: ToolContext['sqlite'];
   repoRoot: string;
+  /** Test seam (#140): hex digest used for the learning name; sha256 when absent. */
+  hash?: (content: string) => string;
 }
 
 export interface LearnInput {
@@ -207,34 +209,30 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
   const expiresAt = ttlDays ? now.getTime() + (ttlDays * 86400000) : null;
   const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project, origin, ttlDays, expiresAt });
 
-  // #140: the name carries the content hash, so distinct learnings never collide.
-  const { filename, id } = learningName(dateStr, pattern, frontmatter);
-
-  let filePath: string;
-  let sourceFileRel: string;
-  if (vaultRoot) {
-    const dir = path.join(vaultRoot, projectDir, 'ψ', 'memory', 'learnings');
-    fs.mkdirSync(dir, { recursive: true });
-    filePath = path.join(dir, filename);
-    sourceFileRel = `${projectDir}/ψ/memory/learnings/${filename}`;
-  } else {
-    const dir = path.join(deps.repoRoot, 'ψ/memory/learnings');
-    fs.mkdirSync(dir, { recursive: true });
-    filePath = path.join(dir, filename);
-    sourceFileRel = `ψ/memory/learnings/${filename}`;
-  }
+  // #140: the name carries the content hash; storeLearning walks longer hashes on a collision.
+  const dir = vaultRoot
+    ? path.join(vaultRoot, projectDir, 'ψ', 'memory', 'learnings')
+    : path.join(deps.repoRoot, 'ψ/memory/learnings');
+  fs.mkdirSync(dir, { recursive: true });
 
   const stored = storeLearning({
-    filePath,
-    sourceFile: sourceFileRel,
+    dateStr,
+    pattern,
     content: frontmatter,
-    lookup: () => deps.db.select({ sourceFile: oracleDocuments.sourceFile })
+    hash: deps.hash,
+    locate: filename => ({
+      filePath: path.join(dir, filename),
+      sourceFile: vaultRoot ? `${projectDir}/ψ/memory/learnings/${filename}` : `ψ/memory/learnings/${filename}`,
+    }),
+    // Repo-relative files start with ψ/; anything else was written under the vault root.
+    resolve: f => path.isAbsolute(f) ? f : path.join(f.startsWith('ψ/') || !vaultRoot ? deps.repoRoot : vaultRoot, f),
+    lookup: id => deps.db.select({ sourceFile: oracleDocuments.sourceFile })
       .from(oracleDocuments).where(eq(oracleDocuments.id, id)).get()?.sourceFile ?? null,
-    insert: () => deps.sqlite.transaction(() => {
+    insert: (id, sourceFile) => deps.sqlite.transaction(() => {
       deps.db.insert(oracleDocuments).values({
         id,
         type: 'learning',
-        sourceFile: sourceFileRel,
+        sourceFile,
         concepts: JSON.stringify(conceptsList),
         createdAt: now.getTime(),
         updatedAt: now.getTime(),
@@ -252,6 +250,7 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
       `).run(id, frontmatter, conceptsList.join(' '));
     })(),
   });
+  const { id } = stored;
   if (stored.duplicate) {
     return { success: true, duplicate: true, file: stored.file, id, message: 'Identical learning already stored' };
   }
@@ -272,7 +271,7 @@ export function createLearning(deps: LearnDeps, input: LearnInput): LearnResult 
 
   return {
     success: true,
-    file: sourceFileRel,
+    file: stored.file,
     id,
     ...(ttlDays ? { ttl: `${ttlDays}d`, expires_at: new Date(expiresAt!).toISOString() } : {}),
     message: `Pattern added to Oracle knowledge base${vaultRoot ? ' (vault)' : ''}${ttlDays ? ` (expires in ${ttlDays} days)` : ''}`,
