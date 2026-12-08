@@ -2,8 +2,8 @@
 title: PRP Framework
 type: wiki
 status: active
-updated: 2026-12-05
-oracle_entries: 28
+updated: 2026-12-09
+oracle_entries: 30
 sources:
   - https://github.com/gobikom/prp-framework
 project: github.com/gobikom/prp-framework
@@ -140,6 +140,8 @@ prp-framework/
 - v2.15.2 included macOS Bash 3.2 run-ID compatibility and advisory review maintenance. [macOS #302](https://github.com/gobikom/prp-framework/issues/302) · [PRP #303](https://github.com/gobikom/prp-framework/pull/303) · [PRP #304](https://github.com/gobikom/prp-framework/pull/304) · [Release notes #305](https://github.com/gobikom/prp-framework/pull/305)
 
 ## Patterns
+
+- **Declared Bats name reconciliation (2026-12-09, SHIPPED):** PRP [#338](https://github.com/gobikom/prp-framework/pull/338) added an independent hosted CI check at `6191bae`, exercising the actual embedded CI parser with Bats 1.13.0 JUnit fixtures and individual omission checks; the original full CI workflow was unchanged. PRP [#336](https://github.com/gobikom/prp-framework/pull/336) corrected internal double-quote normalization at main `53b3707`: bare double quotes are removed according to their quote context and escaped literal quotes remain. Exact-head CI passed 1,324 tests with zero failures/errors/skips, and the independent check rejected all five fixture omissions. [#335](https://github.com/gobikom/prp-framework/issues/335) closed; the separately observed host-dependent I4 mount test is tracked in [#337](https://github.com/gobikom/prp-framework/issues/337). Source CI changes, not a new framework release.
 
 - **Canonical + overlay**: Single prompt file → platform-specific overlays add wrapping/frontmatter without modifying the source. Overlays support `wrap_before`, `wrap_after`, `skip_before` sections.
 - **Two-round ceiling** — PRP 2.14.1 counts the input review and caps review-fix at two. The L2 producer checks the same final footer per trusted comment before dispatch and posting. A partially posted review consumes its run ID. The native Codex package shipped and was verified with 32 skills. [PRP #259](https://github.com/gobikom/prp-framework/pull/259), [README update](https://github.com/gobikom/prp-framework/pull/261).
