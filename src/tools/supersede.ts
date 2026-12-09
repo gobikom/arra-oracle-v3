@@ -71,7 +71,7 @@ export async function handleSupersede(ctx: ToolContext, input: OracleSupersededI
       .where(eq(oracleDocuments.id, oldId))
       .run();
 
-    const twinResult = ctx.db.update(oracleDocuments)
+    const twins = ctx.db.update(oracleDocuments)
       .set({
         supersededBy: newId,
         supersededAt: now,
@@ -82,13 +82,18 @@ export async function handleSupersede(ctx: ToolContext, input: OracleSupersededI
         ne(oracleDocuments.id, oldId),
         isNull(oracleDocuments.supersededBy),
       ))
-      .run();
+      .returning({ id: oracleDocuments.id })
+      .all();
 
-    twinCount = twinResult.changes;
+    twinCount = twins.length;
     ctx.sqlite.exec('COMMIT');
   } catch (err) {
-    ctx.sqlite.exec('ROLLBACK');
     console.error(`[MCP:SUPERSEDE] FAILED ${oldId} → ${newId}`, err);
+    try {
+      ctx.sqlite.exec('ROLLBACK');
+    } catch (rollbackErr) {
+      console.error(`[MCP:SUPERSEDE] ROLLBACK also failed ${oldId} → ${newId}`, rollbackErr);
+    }
     throw err;
   }
 
