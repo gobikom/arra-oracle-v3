@@ -266,11 +266,11 @@ describe('arra_learn naming (#140)', () => {
       } finally { unlink.mockRestore(); err.mockRestore(); }
     });
 
-    it('T22: a failed write whose cleanup unlink also fails logs the cleanup and rethrows the original error', () => {
+    it('T22: a failed write whose cleanup unlink also fails logs it and throws the original message plus the leftover path and delete guidance', () => {
       const err = spyOn(console, 'error').mockImplementation(() => {});
       const unlink = spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('EPERM'); });
       try {
-        expect(() => writeLearningExclusive(path.join(tmp, 'z.md'), 'c', failing)).toThrow(/ENOSPC/);
+        expect(() => writeLearningExclusive(path.join(tmp, 'z.md'), 'c', failing)).toThrow(/ENOSPC.*could not be removed, delete it/);
         expect(err.mock.calls.some(c => String(c[0]).includes('partial write cleanup failed'))).toBe(true);
       } finally { unlink.mockRestore(); err.mockRestore(); }
     });

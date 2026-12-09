@@ -114,6 +114,8 @@ export function writeLearningExclusive(
         fs.unlinkSync(filePath);
       } catch (unlinkErr) {
         console.error('[learn] partial write cleanup failed:', filePath, unlinkErr);
+        // The partial file stays and reads as an in-progress write on every retry: say so, with the path.
+        throw new Error(`${e instanceof Error ? e.message : String(e)}; partial file ${path.resolve(filePath)} could not be removed, delete it before retrying`, { cause: e });
       }
       throw e;
     } finally {
