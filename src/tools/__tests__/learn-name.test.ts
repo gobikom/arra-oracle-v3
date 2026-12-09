@@ -15,7 +15,8 @@ import { createDatabase } from '../../db/index.ts';
 import { createLearning, handleLearn, type LearnDeps, type LearnInput, type LearnResultSuccess } from '../learn.ts';
 import type { ToolContext } from '../types.ts';
 import { learnWith } from '../../server/handlers.ts';
-import { HASH_LENGTHS, LearningFileMissingError, learningSlug, storeLearning, writeLearningExclusive, type StoreLearningOps } from '../learn-name.ts';
+import { learnErrorResponse } from '../../routes/knowledge.ts';
+import { HASH_LENGTHS, LearningFileMissingError, LearningWriteInProgressError, learningSlug, storeLearning, writeLearningExclusive, type StoreLearningOps } from '../learn-name.ts';
 
 let tmp: string;
 let deps: LearnDeps;
@@ -134,7 +135,7 @@ describe('arra_learn naming (#140)', () => {
     const r = store('mine', rowsById);
     expect([r.duplicate, ids([probe, r]).map(h => h.length), fs.readFileSync(path.join(tmp, probe.file), 'utf-8')]).toEqual([false, [8, 16], 'theirs']);
     fs.writeFileSync(path.join(tmp, probe.file), 'mi'); // a prefix of ours: a concurrent write in progress
-    expect(() => store('mine', new Map())).toThrow(/being written by another call, retry/);
+    expect(() => store('mine', new Map())).toThrow(/being written by another call; retry/);
   });
 
   it('T9 (B9): the insert fails after this call created the file: file removed, error rethrown', () => {
@@ -220,5 +221,66 @@ describe('arra_learn naming (#140)', () => {
     expect(ids(stored).map(h => h.length)).toEqual([...HASH_LENGTHS]);
     expect(() => learn({ pattern: `${P}four` }, d)).toThrow(/at every hash length \(8, 16, 64\)/);
     expect([files().length, rows()]).toEqual([3, 3]);
+  });
+
+  describe('#166 write and error-path hardening', () => {
+    const failing = { writeFileSync: (fd: number) => { fs.writeSync(fd, 'par'); throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' }); } };
+
+    it('T18 (a): a write failing after open leaves no file; an immediate retry stores one file + one row', () => {
+      const f = path.join(tmp, 'x.md');
+      expect(() => writeLearningExclusive(f, 'full content', failing)).toThrow(/ENOSPC/);
+      expect(fs.existsSync(f)).toBe(false);
+      const rowsById = new Map<string, string>();
+      expect(() => store('mine', rowsById, { locate: n => ({ filePath: path.join(tmp, n), sourceFile: n }) })).not.toThrow();
+      expect(fs.readdirSync(tmp).filter(n => n.endsWith('.md')).length).toBe(1);
+      expect(rowsById.size).toBe(1);
+      expect(writeLearningExclusive(f, 'full content')).toBe('created');
+    });
+
+    it('T19 (b): a strict-prefix file throws LearningWriteInProgressError with the absolute path and delete guidance', () => {
+      const f = path.join(tmp, 'p.md');
+      fs.writeFileSync(f, 'mi');
+      let err: unknown;
+      try { writeLearningExclusive(f, 'mine'); } catch (e) { err = e; }
+      expect(err).toBeInstanceOf(LearningWriteInProgressError);
+      expect((err as LearningWriteInProgressError).file).toBe(path.resolve(f));
+      expect(path.isAbsolute((err as LearningWriteInProgressError).file)).toBe(true);
+      expect((err as Error).message).toContain('delete');
+      expect(fs.readFileSync(f, 'utf-8')).toBe('mi'); // another writer's file is never removed
+    });
+
+    it('T20 (c): an EEXIST file is never unlinked on identical or different bytes', () => {
+      const f = path.join(tmp, 'e.md');
+      fs.writeFileSync(f, 'theirs');
+      expect(writeLearningExclusive(f, 'mine')).toBe('different');
+      expect(writeLearningExclusive(f, 'theirs')).toBe('identical');
+      expect(fs.readFileSync(f, 'utf-8')).toBe('theirs');
+    });
+
+    it('T21 (d): a removeCreated unlink failure is logged and does not throw', () => {
+      const err = spyOn(console, 'error').mockImplementation(() => {});
+      const unlink = spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('EPERM'); });
+      try {
+        expect(() => store('mine', new Map(), { insert: () => { throw new Error('boom'); } })).toThrow('boom');
+        expect(err.mock.calls.some(c => String(c[0]).includes('[learn] Failed to remove'))).toBe(true);
+      } finally { unlink.mockRestore(); err.mockRestore(); }
+    });
+
+    it('T22: a failed write whose cleanup unlink also fails logs the cleanup and rethrows the original error', () => {
+      const err = spyOn(console, 'error').mockImplementation(() => {});
+      const unlink = spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('EPERM'); });
+      try {
+        expect(() => writeLearningExclusive(path.join(tmp, 'z.md'), 'c', failing)).toThrow(/ENOSPC/);
+        expect(err.mock.calls.some(c => String(c[0]).includes('partial write cleanup failed'))).toBe(true);
+      } finally { unlink.mockRestore(); err.mockRestore(); }
+    });
+
+    it('T23 (e): /api/learn maps in-progress → 503 + Retry-After, missing file → 409, anything else → null (500)', () => {
+      const inProgress = learnErrorResponse(new LearningWriteInProgressError('/v/a.md'));
+      expect([inProgress?.status, inProgress?.retryAfter, inProgress?.body]).toEqual([503, '1', { error: expect.stringContaining('delete'), file: '/v/a.md', retryable: true }]);
+      const missing = learnErrorResponse(new LearningFileMissingError('learning_x', 'x.md'));
+      expect([missing?.status, missing?.body.id, (missing?.body as { file: string }).file]).toEqual([409, 'learning_x', 'x.md']);
+      expect(learnErrorResponse(new Error('other'))).toBeNull();
+    });
   });
 });
