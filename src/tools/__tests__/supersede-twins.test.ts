@@ -42,4 +42,28 @@ describe('handleSupersede twin propagation (#163)', () => {
       expect(superseded()).toEqual(['old']);
     } finally { sqlite.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
   });
+
+  it('counts only twins not already superseded and leaves them untouched', async () => {
+    const { tmp, sqlite, ctx, doc, superseded } = setup();
+    try {
+      doc('old', 'f.md'); doc('twin1', 'f.md'); doc('twin2', 'f.md'); doc('new', 'n.md');
+      sqlite.run("UPDATE oracle_documents SET superseded_by = 'prev' WHERE id = 'twin1'");
+      const res = await handleSupersede(ctx, { oldId: 'old', newId: 'new' });
+      expect(JSON.parse(res.content[0].text).twin_rows_propagated).toBe(1);
+      expect(superseded()).toEqual(['old', 'twin1', 'twin2']);
+      const by = (id: string) => (sqlite.query('SELECT superseded_by AS s FROM oracle_documents WHERE id = ?').get(id) as { s: string }).s;
+      expect(by('twin1')).toBe('prev');
+      expect(by('twin2')).toBe('new');
+    } finally { sqlite.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it('rolls back and rethrows the original error when the twin UPDATE fails', async () => {
+    const { tmp, sqlite, ctx, doc, superseded } = setup();
+    try {
+      doc('old', 'f.md'); doc('twin1', 'f.md'); doc('new', 'n.md');
+      sqlite.run("CREATE TRIGGER boom BEFORE UPDATE ON oracle_documents WHEN OLD.id = 'twin1' BEGIN SELECT RAISE(ABORT, 'boom'); END");
+      await expect(handleSupersede(ctx, { oldId: 'old', newId: 'new' })).rejects.toThrow('boom');
+      expect(superseded()).toEqual([]);
+    } finally { sqlite.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
 });

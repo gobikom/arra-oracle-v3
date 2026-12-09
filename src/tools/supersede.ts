@@ -88,8 +88,12 @@ export async function handleSupersede(ctx: ToolContext, input: OracleSupersededI
     twinCount = twins.length;
     ctx.sqlite.exec('COMMIT');
   } catch (err) {
-    ctx.sqlite.exec('ROLLBACK');
     console.error(`[MCP:SUPERSEDE] FAILED ${oldId} → ${newId}`, err);
+    try {
+      ctx.sqlite.exec('ROLLBACK');
+    } catch (rollbackErr) {
+      console.error(`[MCP:SUPERSEDE] ROLLBACK also failed ${oldId} → ${newId}`, rollbackErr);
+    }
     throw err;
   }
 
