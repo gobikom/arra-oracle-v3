@@ -1286,10 +1286,10 @@ export function learnWith(
   const dateStr = now.toISOString().split('T')[0]; // YYYY-MM-DD
   const conceptsList = coerceConcepts(concepts);
 
-  // #140: the same rendered file as tools/learn.ts createLearning, project and origin included
+  // #140: renders via the same renderLearning as tools/learn.ts createLearning, project and origin included
   const frontmatter = renderLearning({ dateStr, pattern, concepts: conceptsList, source, project: resolvedProject, origin });
 
-  // #140: same naming, collision walk and exclusive write as tools/learn.ts createLearning
+  // #140: shares the storeLearning path (naming, collision walk, exclusive write) with tools/learn.ts createLearning
   const learningsDir = path.join(deps.repoRoot, 'ψ/memory/learnings');
   fs.mkdirSync(learningsDir, { recursive: true });
 

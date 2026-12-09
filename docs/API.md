@@ -286,7 +286,7 @@ Get knowledge graph data for visualization.
 
 #### Learn (Add Knowledge)
 ```
-POST /learn
+POST /api/learn
 Content-Type: application/json
 ```
 Add a new learning to the knowledge base.
@@ -302,7 +302,7 @@ Add a new learning to the knowledge base.
 
 **Example:**
 ```bash
-curl -X POST http://localhost:47778/learn \
+curl -X POST http://localhost:47778/api/learn \
   -H "Content-Type: application/json" \
   -d '{"pattern":"New learning","concepts":["test"]}'
 ```
@@ -332,6 +332,16 @@ re-run the vector sync for a duplicate (it upserts by `id`), so their response c
   "id": "learning_2026-01-03_new-learning-3f9a1c2e"
 }
 ```
+
+**Status codes (`POST /api/learn`):**
+
+| Status | Meaning |
+|---|---|
+| 200 | Stored, or an identical learning already exists (`duplicate: true`) |
+| 400 | Missing `pattern` or invalid input |
+| 409 | The stored row's file is missing or unreadable: `{error, id, file}`; not retryable |
+| 503 | Another call is writing the same file: `{error, file, retryable: true}` plus `Retry-After: 1`. If no other write is running, delete `file` and retry |
+| 500 | Any other failure (logged server-side) |
 
 ---
 

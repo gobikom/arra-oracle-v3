@@ -6,9 +6,24 @@ import type { Hono } from 'hono';
 import fs from 'fs';
 import path from 'path';
 import { REPO_ROOT } from '../config.ts';
+import { LearningFileMissingError, LearningWriteInProgressError } from '../tools/learn-name.ts';
 import { createLearning, coerceConcepts, syncLearnToVector } from '../tools/learn.ts';
 import { db, sqlite } from '../db/index.ts';
 import { ensureVectorStoreConnected } from '../vector/factory.ts';
+
+/** Status mapping for known learn-write errors (#166); null means an unexpected error (500, logged). */
+export function learnErrorResponse(error: unknown):
+  | { status: 503; body: { error: string; file: string; retryable: true }; retryAfter: string }
+  | { status: 409; body: { error: string; id: string; file: string }; retryAfter?: undefined }
+  | null {
+  if (error instanceof LearningWriteInProgressError) {
+    return { status: 503, body: { error: error.message, file: error.file, retryable: true }, retryAfter: '1' };
+  }
+  if (error instanceof LearningFileMissingError) {
+    return { status: 409, body: { error: error.message, id: error.id, file: error.file } };
+  }
+  return null;
+}
 
 export function registerKnowledgeRoutes(app: Hono) {
   // Learn — uses shared createLearning() from tools/learn.ts + vector sync
@@ -68,6 +83,11 @@ export function registerKnowledgeRoutes(app: Hono) {
         return c.json({ ...result, vector_synced: false, vector_error: 'content read failed' });
       }
     } catch (error) {
+      const mapped = learnErrorResponse(error);
+      if (mapped) {
+        if (mapped.retryAfter) c.header('Retry-After', mapped.retryAfter);
+        return c.json(mapped.body, mapped.status);
+      }
       console.error('[knowledge] /api/learn failed:', error instanceof Error ? error.message : String(error));
       return c.json({
         error: error instanceof Error ? error.message : 'Unknown error'

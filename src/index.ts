@@ -310,6 +310,7 @@ class OracleMCPServer {
             throw new Error(`Unknown tool: ${request.params.name}`);
         }
       } catch (error) {
+        console.error('[mcp] tool', request.params.name, 'failed:', error);
         return {
           content: [{
             type: 'text',

@@ -74,21 +74,59 @@ export function learningName(dateStr: string, pattern: string, content: string, 
   return { filename: `${base}.md`, id: `learning_${base}` };
 }
 
+/** Thrown when an existing file is a strict prefix of the new content: another call may still be writing it. */
+export class LearningWriteInProgressError extends Error {
+  constructor(readonly file: string) {
+    super(`Learning file ${file} is being written by another call; retry. If no other write is running, delete ${file}.`);
+    this.name = 'LearningWriteInProgressError';
+  }
+}
+
+/** Test seam: the write after the exclusive open. */
+export interface WriteDeps {
+  writeFileSync: (fd: number, content: string) => void;
+}
+
 /**
  * O_EXCL create. Same bytes already there → `identical`; other bytes → `different`, never overwritten.
- * Existing bytes that are a strict prefix of ours are taken as a concurrent write still in progress: throw.
+ * Existing bytes that are a strict prefix of ours are taken as a concurrent write still in progress:
+ * throw LearningWriteInProgressError. A failed write after our own exclusive open removes the file we
+ * created (never an EEXIST file, which belongs to another writer) so it cannot read as a prefix forever.
  */
-export function writeLearningExclusive(filePath: string, content: string): 'created' | 'identical' | 'different' {
+export function writeLearningExclusive(
+  filePath: string,
+  content: string,
+  deps: WriteDeps = { writeFileSync: (fd, c) => fs.writeFileSync(fd, c, 'utf-8') },
+): 'created' | 'identical' | 'different' {
+  let fd: number | null = null;
   try {
-    fs.writeFileSync(filePath, content, { encoding: 'utf-8', flag: 'wx' });
-    return 'created';
+    fd = fs.openSync(filePath, 'wx');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  }
+  if (fd !== null) {
+    try {
+      deps.writeFileSync(fd, content);
+    } catch (e) {
+      try { fs.closeSync(fd); } catch { /* the original error is the one to report */ }
+      fd = null;
+      try {
+        fs.unlinkSync(filePath);
+      } catch (unlinkErr) {
+        console.error('[learn] partial write cleanup failed:', filePath, unlinkErr);
+        // The partial file stays and reads as an in-progress write on every retry: say so, with the path.
+        throw new Error(`${e instanceof Error ? e.message : String(e)}; partial file ${path.resolve(filePath)} could not be removed, delete it before retrying`, { cause: e });
+      }
+      throw e;
+    } finally {
+      if (fd !== null) fs.closeSync(fd);
+    }
+    return 'created';
   }
   const mine = Buffer.from(content, 'utf-8'), there = fs.readFileSync(filePath);
   if (there.equals(mine)) return 'identical';
   if (there.length < mine.length && mine.subarray(0, there.length).equals(there)) {
-    throw new Error(`Learning file is being written by another call, retry: ${path.basename(filePath)}`);
+    throw new LearningWriteInProgressError(path.resolve(filePath));
   }
   return 'different';
 }
@@ -120,6 +158,7 @@ export interface StoreLearningOps {
   hash?: (content: string) => string;
 }
 
+/** Best-effort removal of a file this call created; an unlink failure is logged, never thrown. */
 function removeCreated(filePath: string): void {
   try {
     fs.unlinkSync(filePath);
@@ -155,13 +194,14 @@ export function storeLearning(ops: StoreLearningOps): { duplicate: boolean; id: 
       if (sameAsStored(id, stored)) return { duplicate: true, id, file: stored };
       continue;
     }
+    // Orphan adoption: an unreferenced file with identical bytes is taken as ours; different bytes → next hash length.
     const write = writeLearningExclusive(filePath, ops.content);
     if (write === 'different') continue;
     try {
       ops.insert(id, sourceFile);
       return { duplicate: false, id, file: sourceFile };
     } catch (e) {
-      // A concurrent call stored this id first.
+      // Concurrent-winner adoption: a concurrent call stored this id first; adopt its file if the bytes match.
       const winner = isConstraintError(e) ? ops.lookup(id) : null;
       if (write === 'created' && winner !== sourceFile) removeCreated(filePath);
       if (winner === null) throw e;

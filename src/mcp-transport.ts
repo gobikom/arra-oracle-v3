@@ -212,6 +212,7 @@ function createMcpServer(): Server {
           throw new Error(`Unknown tool: ${request.params.name}`);
       }
     } catch (error) {
+      console.error('[mcp] tool', request.params.name, 'failed:', error);
       return {
         content: [{ type: 'text', text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
         isError: true,
