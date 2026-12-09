@@ -2,7 +2,7 @@
 
 ## What & Why
 **One-liner:** TypeScript MCP server for semantic search over Oracle philosophy — hybrid FTS5 + vector search, HTTP API, OAuth 2.1, and vault CLI
-**Status:** active
+**Status:** active — `tsc --noEmit` is clean (dead `server-legacy.ts` removed, #170); the injectable self-hosted inbox workflow is removed (#171)
 **Owner:** OpenClaw (Soul-Brews-Studio)
 
 ## Problem
@@ -114,7 +114,8 @@ src/routes/traces.ts:34:  app.get('/api/traces/:id', (c) => {
 - Package name in package.json is still `arra-oracle-v2` (historical artifact)
 - **This repo is a GitHub fork** (of Soul-Brews-Studio/arra-oracle-v3). GitHub runs no workflows on a fork until they are enabled once in the Actions tab, and the REST API still reports Actions as "enabled" before that.
   - Until 2026-10-03 no check had ever run here, and PRs merged via safe-merge bypass (agent-devops#1204).
-  - Workflows are now enabled. Upstream's self-hosted `Auto-add to Pulse Inbox` is **disabled** on this fork: it uses `runs-on: self-hosted`, puts issue and PR titles straight into bash, and must never get a runner here.
+  - Workflows are now enabled. Upstream's self-hosted `Auto-add to Pulse Inbox` workflow was **removed** in #171 (it used `runs-on: self-hosted` and put issue and PR titles straight into bash). Never re-add it or any self-hosted workflow that interpolates untrusted titles.
+  - `tsc --noEmit` must exit 0 (#170); new type errors fail review.
 - **Wiki PRs are checked by the `Wiki` workflow** (`src/wiki/check-wiki.ts`, agent-devops#1205).
   - Every page except `wiki/log.md` needs frontmatter (`title`, `type`, `status`, a real non-future `updated`), and project pages also need `project` and an integer `oracle_entries`.
   - A PR that changes a page must append a non-blank line to `wiki/log.md`. The log is append-only, and `updated` never goes backwards.
