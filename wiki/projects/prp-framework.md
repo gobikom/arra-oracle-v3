@@ -2,8 +2,8 @@
 title: PRP Framework
 type: wiki
 status: active
-updated: 2026-12-09
-oracle_entries: 30
+updated: 2026-12-10
+oracle_entries: 31
 sources:
   - https://github.com/gobikom/prp-framework
 project: github.com/gobikom/prp-framework
@@ -141,6 +141,7 @@ prp-framework/
 
 ## Patterns
 
+- **Minimal-code ladder, v2.16.0 (2026-12-10, SHIPPED):** PRP [#348](https://github.com/gobikom/prp-framework/pull/348) added Phase 3.0 to `prp-implement` at main `e9d4cf7`: before writing code for each task, the implementer checks whether it is needed, already in the codebase, covered by stdlib or an existing dependency, and only then writes the smallest change. It applies only to code the plan did not ask for. A planned task, AC or RED test that is not implemented is a reported deviation, never a silent cut, and security and robustness controls always count as needed. The report gains a Minimal-Code Notes section (Reused / Cut, `SECURITY-RELEVANT` flag) carried into the 5.5 review context and the Phase 6 output. Released as v2.16.0 in [#350](https://github.com/gobikom/prp-framework/pull/350) at main `eed9b53` (continues [#349](https://github.com/gobikom/prp-framework/pull/349), closed at the round cap); goko and Mac checkouts fast-forwarded to `eed9b53`, no tag. Next: measure 5-10 PRs before rolling out further ladder items.
 - **Declared Bats name reconciliation (2026-12-09, SHIPPED):** PRP [#338](https://github.com/gobikom/prp-framework/pull/338) added an independent hosted CI check at `6191bae`, exercising the actual embedded CI parser with Bats 1.13.0 JUnit fixtures and individual omission checks; the original full CI workflow was unchanged. PRP [#336](https://github.com/gobikom/prp-framework/pull/336) corrected internal double-quote normalization at main `53b3707`: bare double quotes are removed according to their quote context and escaped literal quotes remain. Exact-head CI passed 1,324 tests with zero failures/errors/skips, and the independent check rejected all five fixture omissions. [#335](https://github.com/gobikom/prp-framework/issues/335) closed; the separately observed host-dependent I4 mount test is tracked in [#337](https://github.com/gobikom/prp-framework/issues/337). Source CI changes, not a new framework release.
 
 - **Canonical + overlay**: Single prompt file → platform-specific overlays add wrapping/frontmatter without modifying the source. Overlays support `wrap_before`, `wrap_after`, `skip_before` sections.
