@@ -45,7 +45,7 @@ tags: [wiki, prp-framework, workflow, cross-tool]
 
 **Prompt-Run-Perfect** — cross-tool AI workflow framework for development, marketing, and business operations. Works with Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Cursor, and others. Every task follows the same loop: **Prompt** the AI with structured commands, **Run** the workflow through automated stages, **Perfect** the output via iterative review-fix cycles until quality gates pass.
 
-32 commands across 6 adapters (22 core + 4 marketing + 5 bot + 1 meta), generated from canonical prompts. `prp-install-all` installs the adapters across agent repositories. For the December 5 retirement check, the locally discovered Codex review skill was from cache version 2.14.1. [Local evidence](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433522970)
+30 commands across 6 adapters (20 core + 4 marketing + 5 bot + 1 meta, per the v3.0.0 README), generated from canonical prompts. `prp-install-all` installs the adapters across agent repositories. For the December 5 retirement check, the locally discovered Codex review skill was from cache version 2.14.1. [Local evidence](https://github.com/gobikom/agent-devops/issues/1467#issuecomment-7433522970)
 
 ## Architecture
 
@@ -114,7 +114,7 @@ prp-framework/
 | Decision | Chosen | Rejected | Why |
 |----------|--------|----------|-----|
 | Source of truth | `prompts/` canonical files | Per-adapter editing | Edit once, generate all 6 → zero drift guaranteed |
-| Adapter format | Auto-generated via `generate-adapters.py` | Manual per-platform | 32 commands × 6 adapters = 192 files; manual = impossible to keep in sync |
+| Adapter format | Auto-generated via `generate-adapters.py` | Manual per-platform | 30 commands × 6 adapters = 180 files; manual = impossible to keep in sync |
 | Installation | Git submodule or local clone + symlink | npm package / pip install | No dependency; works offline; target project stays clean |
 | Review model | Multi-agent parallel (8 specialists) | Single reviewer | Each dimension (security, deps, quality) gets dedicated focus |
 | Fix loop | Two total reviews, including the input review | Open-ended review rounds | Blocking findings from R1 can use one fix and one re-review |
