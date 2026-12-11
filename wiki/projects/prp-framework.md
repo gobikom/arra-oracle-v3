@@ -2,8 +2,8 @@
 title: PRP Framework
 type: wiki
 status: active
-updated: 2026-12-10
-oracle_entries: 31
+updated: 2026-12-11
+oracle_entries: 32
 sources:
   - https://github.com/gobikom/prp-framework
 project: github.com/gobikom/prp-framework
@@ -58,7 +58,6 @@ prp-framework/
 │   ├── review-agents.md       # Multi-agent parallel review
 │   ├── review-fix.md          # Auto-fix review findings (loop mode)
 │   ├── run-all.md             # Full lifecycle orchestration
-│   ├── ralph.md               # Autonomous execution loop
 │   ├── commit.md              # Smart commit with context
 │   ├── pr.md                  # Create PR from branch
 │   ├── prd.md                 # PRD generator
@@ -103,7 +102,6 @@ prp-framework/
 | `prp-review-agents` | 8 specialized agents review in parallel (security, deps, quality, tests, errors, types, docs, simplify) |
 | `prp-review-fix` | Fix all review findings, re-review in loop until 0 issues |
 | `prp-run-all` | Full lifecycle: branch → plan → implement → commit → PR → review loop → merge |
-| `prp-ralph` | Autonomous loop: execute plan until all validations pass |
 | `prp-qa` | QA via Playwright screenshots, API calls, E2E flows |
 | `prp-verify` | Requirements traceability: issue/plan ACs → diff evidence |
 | `prp-done` | Issue closure gate: checks PR merged, review, verify, Vera QA |
@@ -141,6 +139,7 @@ prp-framework/
 
 ## Patterns
 
+- **v3.0.0 major release (2026-12-11, SHIPPED):** PRP [#381](https://github.com/gobikom/prp-framework/pull/381) merged at main `5fb43b7`, tagged `v3.0.0` with a [GitHub release](https://github.com/gobikom/prp-framework/releases/tag/v3.0.0). It is a MAJOR release because [#374](https://github.com/gobikom/prp-framework/pull/374) (`feat!`) removed `prp-ralph` (the command, its prompt and its Stop hook). The CHANGELOG Breaking Change Policy makes that a major bump and requires `docs/migration/v2.0-to-v3.0.md`; existing installs re-run `install.sh` to drop the stale ralph Stop hook. The release bundles #357, #361 (install writes PRP rules to `<git-common-dir>/info/exclude` when `.gitignore` is tracked, agent-devops#1521), #369, #372, #375, and [#379](https://github.com/gobikom/prp-framework/pull/379) (main `3f03cfc`). #379 is the sandbox hop walk that resolves `..` and name-prefix siblings like the kernel; it closed [#337](https://github.com/gobikom/prp-framework/issues/337) and [#343](https://github.com/gobikom/prp-framework/issues/343). Open follow-ups: [#380](https://github.com/gobikom/prp-framework/issues/380) (hop-walk Mediums), [#377](https://github.com/gobikom/prp-framework/issues/377) (canonicalise bound path inputs), [#382](https://github.com/gobikom/prp-framework/issues/382) (v3.0.0 doc precision).
 - **Minimal-code ladder, v2.16.0 (2026-12-10, SHIPPED):** PRP [#348](https://github.com/gobikom/prp-framework/pull/348) added Phase 3.0 to `prp-implement` at main `e9d4cf7`: before writing code for each task, the implementer checks whether it is needed, already in the codebase, covered by stdlib or an existing dependency, and only then writes the smallest change. It applies only to code the plan did not ask for. A planned task, AC or RED test that is not implemented is a reported deviation, never a silent cut, and security and robustness controls always count as needed. The report gains a Minimal-Code Notes section (Reused / Cut, `SECURITY-RELEVANT` flag) carried into the 5.5 review context and the Phase 6 output. Released as v2.16.0 in [#350](https://github.com/gobikom/prp-framework/pull/350) at main `eed9b53` (continues [#349](https://github.com/gobikom/prp-framework/pull/349), closed at the round cap); goko and Mac checkouts fast-forwarded to `eed9b53`, no tag. Next: measure 5-10 PRs before rolling out further ladder items.
 - **Declared Bats name reconciliation (2026-12-09, SHIPPED):** PRP [#338](https://github.com/gobikom/prp-framework/pull/338) added an independent hosted CI check at `6191bae`, exercising the actual embedded CI parser with Bats 1.13.0 JUnit fixtures and individual omission checks; the original full CI workflow was unchanged. PRP [#336](https://github.com/gobikom/prp-framework/pull/336) corrected internal double-quote normalization at main `53b3707`: bare double quotes are removed according to their quote context and escaped literal quotes remain. Exact-head CI passed 1,324 tests with zero failures/errors/skips, and the independent check rejected all five fixture omissions. [#335](https://github.com/gobikom/prp-framework/issues/335) closed; the separately observed host-dependent I4 mount test is tracked in [#337](https://github.com/gobikom/prp-framework/issues/337). Source CI changes, not a new framework release.
 
