@@ -28,7 +28,7 @@ tags: [wiki, prp-framework, workflow, cross-tool]
 | Codex | `$prp-plan` | `.agents/skills/` |
 | Antigravity | `prp-plan` | `.agents/skills/` (same files as Codex) |
 | OpenCode, Gemini CLI | `/prp:plan` | `.opencode/commands/prp/`, `.gemini/commands/prp/` |
-| thClaws | skill `prp-plan` | `.thclaws/skills/` |
+| thClaws | `/prp-plan` | `.thclaws/skills/` |
 | Kimi and others | natural language | `adapters/generic/AGENTS.md`, written by hand |
 
 ## Structure
