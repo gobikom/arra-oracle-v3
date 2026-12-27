@@ -110,7 +110,7 @@ bun run server       # HTTP API + MCP on :47778
 
 ## MCP Tools
 
-20 tools available via Claude Code and Streamable HTTP:
+22 tools available via Claude Code and Streamable HTTP:
 
 | Tool | Description |
 |------|-------------|
@@ -122,6 +122,8 @@ bun run server       # HTTP API + MCP on :47778
 | `arra_concepts` | List concept tags |
 | `arra_supersede` | Mark documents as superseded |
 | `arra_handoff` | Save session context |
+| `session_handoff` | Save a session handoff (database only, not searchable) |
+| `session_resume` | Get the newest handoff of a project |
 | `arra_inbox` | List pending handoffs |
 | `arra_thread` | Start a multi-turn discussion thread |
 | `arra_threads` | List threads |

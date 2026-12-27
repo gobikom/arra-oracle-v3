@@ -52,6 +52,15 @@ export { supersedeToolDef, handleSupersede } from './supersede.ts';
 // Handoff
 export { handoffToolDef, handleHandoff } from './handoff.ts';
 
+// Session handoff storage
+export {
+  sessionHandoffToolDef,
+  sessionResumeToolDef,
+  handleSessionHandoff,
+  handleSessionResume,
+} from './session.ts';
+export type { SessionHandoffInput, SessionResumeInput, VerifyClaim } from './types.ts';
+
 // Inbox
 export { inboxToolDef, handleInbox } from './inbox.ts';
 

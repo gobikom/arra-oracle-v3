@@ -71,6 +71,7 @@ import {
   conceptsToolDef, handleConcepts,
   supersedeToolDef, handleSupersede,
   handoffToolDef, handleHandoff,
+  sessionHandoffToolDef, sessionResumeToolDef, handleSessionHandoff, handleSessionResume,
   inboxToolDef, handleInbox,
   readToolDef, handleRead,
   verifyToolDef, handleVerify,
@@ -88,6 +89,8 @@ import type {
   OracleConceptsInput,
   OracleSupersededInput,
   OracleHandoffInput,
+  SessionHandoffInput,
+  SessionResumeInput,
   OracleInboxInput,
   OracleReadInput,
   OracleThreadInput,
@@ -111,6 +114,7 @@ const WRITE_TOOLS = [
   'arra_trace',
   'arra_supersede',
   'arra_handoff',
+  'session_handoff',
 ];
 
 class OracleMCPServer {
@@ -221,6 +225,8 @@ class OracleMCPServer {
         // Supersede, Handoff, Inbox, Verify
         supersedeToolDef,
         handoffToolDef,
+        sessionHandoffToolDef,
+        sessionResumeToolDef,
         inboxToolDef,
         verifyToolDef,
       ];
@@ -276,6 +282,10 @@ class OracleMCPServer {
             return await handleConcepts(ctx, request.params.arguments as unknown as OracleConceptsInput);
           case 'arra_supersede':
             return await handleSupersede(ctx, request.params.arguments as unknown as OracleSupersededInput);
+          case 'session_handoff':
+            return await handleSessionHandoff(ctx, request.params.arguments as unknown as SessionHandoffInput);
+          case 'session_resume':
+            return await handleSessionResume(ctx, request.params.arguments as unknown as SessionResumeInput);
           case 'arra_handoff':
             return await handleHandoff(ctx, request.params.arguments as unknown as OracleHandoffInput);
           case 'arra_inbox':

@@ -6,7 +6,7 @@ describe('tool-groups', () => {
     expect(Object.keys(TOOL_GROUPS)).toHaveLength(5);
     expect(TOOL_GROUPS.search).toHaveLength(4);
     expect(TOOL_GROUPS.knowledge).toHaveLength(3);
-    expect(TOOL_GROUPS.session).toHaveLength(2);
+    expect(TOOL_GROUPS.session).toHaveLength(4);
     expect(TOOL_GROUPS.forum).toHaveLength(4);
     expect(TOOL_GROUPS.trace).toHaveLength(6);
   });
@@ -40,10 +40,10 @@ describe('tool-groups', () => {
     expect(config.trace).toBe(true);
   });
 
-  it('all tool names follow arra_ prefix convention', () => {
+  it('tool names are arra_ or session_ prefixed', () => {
     for (const tools of Object.values(TOOL_GROUPS)) {
       for (const tool of tools) {
-        expect(tool).toMatch(/^arra_/);
+        expect(tool).toMatch(/^(arra|session)_/);
       }
     }
   });

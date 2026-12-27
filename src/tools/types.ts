@@ -75,6 +75,26 @@ export interface OracleHandoffInput {
   slug?: string;
 }
 
+export interface VerifyClaim {
+  id: string;
+  claim: string;
+  type: string;
+  command: string;
+  expected: string;
+  staleness?: string;
+}
+
+export interface SessionHandoffInput {
+  context: string;
+  project?: string;
+  handoff_type?: string;
+  verify_claims?: VerifyClaim[];
+}
+
+export interface SessionResumeInput {
+  project?: string;
+}
+
 export interface OracleInboxInput {
   limit?: number;
   offset?: number;

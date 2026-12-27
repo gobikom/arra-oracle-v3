@@ -8,6 +8,8 @@
 import fs from 'fs';
 import path from 'path';
 import { getVaultPsiRoot } from '../vault/handler.ts';
+import { DB_PATH } from '../config.ts';
+import { MARKER_FILE } from './session-marker.ts';
 import type { ToolContext, ToolResponse, OracleReadInput } from './types.ts';
 import { sanitizeOutput } from '../security/threat-scanner.ts';
 
@@ -81,8 +83,18 @@ function resolveFilePath(
   return null;
 }
 
+/** Files that hold session handoff text: the marker and the database. */
+function holdsSessionText(resolvedPath: string): boolean {
+  const name = path.basename(resolvedPath).toLowerCase();
+  return name === MARKER_FILE
+    || (name.startsWith('.handoff.') && name.endsWith('.tmp'))
+    || name.startsWith(path.basename(DB_PATH).toLowerCase());
+}
+
 /** Security check: verify resolved path is within allowed roots */
 function isPathAllowed(resolvedPath: string, repoRoot: string, ghqRoot: string): boolean {
+  if (holdsSessionText(resolvedPath)) return false;
+
   try {
     const realGhq = fs.realpathSync(ghqRoot);
     if (resolvedPath.startsWith(realGhq)) return true;
