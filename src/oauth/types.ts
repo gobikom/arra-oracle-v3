@@ -10,6 +10,26 @@ export interface OAuthTokenData {
   scopes: string[];
   expires_at: number;
   resource?: string;
+  /** Links the token to its refresh-token family. Absent = no refresh token was issued. */
+  family_id?: string;
+}
+
+export interface OAuthRefreshTokenData {
+  client_id: string;
+  /** Scopes of the original grant. A narrower refresh does not shrink them. */
+  scopes: string[];
+  resource?: string;
+  /** Shared by every token that descends from one authorization code. */
+  family_id: string;
+  expires_at: number;
+  /** When the token was exchanged. Absent = usable; 0 = superseded by a retry, never usable. */
+  used_at?: number;
+  /** Key (sha256 hex) of the refresh token that replaced this one. */
+  successor?: string;
+  /** Key (sha256 hex) of the access token issued together with this one. Absent in older records. */
+  access_key?: string;
+  /** When the family was created. Absent = counted from this token's own issue. */
+  family_created_at?: number;
 }
 
 export interface OAuthState {
@@ -20,6 +40,8 @@ export interface OAuthState {
    * and migrated in-place on load — see OAuthProvider.migrateTokenKeys.
    */
   tokens: Record<string, OAuthTokenData>;
+  /** Keyed by sha256hex(rawRefreshToken). Absent in older state files. */
+  refreshTokens?: Record<string, OAuthRefreshTokenData>;
   /**
    * Token storage scheme version. Absent = legacy raw-key (migrated on load).
    * 'sha256' = keys are SHA-256(token) hex (hash-before-lookup side-channel fix).

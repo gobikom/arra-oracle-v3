@@ -317,7 +317,7 @@ Claude Desktop's MCP config UI doesn't support custom `Authorization` headers. O
 3. In Claude Desktop, add a remote MCP server:
    - **URL**: `https://oracle.goko.digital/mcp`
    - Claude Desktop will open a browser window automatically
-   - Enter your PIN when prompted → connection established (token valid 30 days)
+   - Enter your PIN when prompted → connection established (the client renews its 30-day token by itself; you enter the PIN again if it has not renewed for 90 days, and in any case 180 days after the last PIN sign-in)
 
 ### How it works
 
@@ -331,7 +331,12 @@ Claude Desktop → POST /mcp → 401 + WWW-Authenticate header
   → redirect with authorization code
   → POST /token (exchanges code + PKCE verifier for 30-day token)
   → POST /mcp with Bearer token → MCP response ✅
+  → POST /token with the refresh token when the access token expires (no PIN)
 ```
+
+Refresh tokens are issued to clients whose registration includes the `refresh_token` grant (the default when `grant_types` is omitted). A client registered before refresh tokens were supported must be registered again; until then it asks for the PIN every 30 days.
+
+When a sign-in ends early, the server log says why: `Token refresh refused: <reason> (client=<id>)` for a refused refresh, and `Token family revoked` when a used refresh token was replayed or the 180 days are over. `/revoke` answers 500 while a revocation is not yet saved to disk; send it again once the disk problem is fixed.
 
 ### Dual auth mode
 
