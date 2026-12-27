@@ -10,45 +10,7 @@ project: github.com/gobikom/clienta.ai
 tags: [wiki, clienta-ai]
 ---
 
-
-
-
-
 # Clienta.ai
-
-## Code Structure (auto — CK, refreshed 2026-08-01)
-
-- packages/api: 174 classes, 1674 functions, 298 interfaces, 188 types, 5 variables
-- packages/web: 11 classes, 941 functions, 157 interfaces, 67 types, 3 variables
-- packages/contracts: 7 functions, 104 interfaces, 49 types
-- packages/widget: 1 class, 96 functions, 27 interfaces, 14 types
-- scripts: 18 classes, 91 functions
-- packages/docs: 38 functions, 8 interfaces, 29 types
-- packages/landing: 2 classes, 32 functions, 13 interfaces, 6 types
-- .claude/PRPs: 34 functions
-- .prp-output/qa: 30 functions
-- old-prp-commands/scripts: 5 functions
-
-## Entry Points (auto — CK)
-
-- safeIncrement `function safeIncrement(fn: () => void): void` — packages/api/src/config/metrics.ts (36 connections)
-- emailLayout `function emailLayout(content: string, options?: { preheader?: string }): string` — packages/api/src/lib/email-layout.ts (31 connections)
-- stats `def stats(expected, unexpected=0, flaky=0, skipped=0)` — scripts/test_staging_e2e_gate.py (31 connections)
-- emailButton `function emailButton(text: string, url: string): string` — packages/api/src/lib/email-layout.ts (25 connections)
-- widgetFrame `function widgetFrame(page: Page)` — packages/web/e2e/menu-coverage/_widget-helpers.ts (25 connections)
-- escapeHtml `function escapeHtml(unsafe: string): string` — packages/api/src/lib/email-layout.ts (24 connections)
-- emailNote `function emailNote(text: string): string` — packages/api/src/lib/email-layout.ts (24 connections)
-- logBillingEvent `async function logBillingEvent(params: { organizationId: string; action: BillingAction; actor: string; actorType: BillingActorType; details: Record<string, unknown>; request?: FastifyRequest; }): Promise<void` — packages/api/src/modules/billing/audit-logger.ts (22 connections)
-- isRedisHealthy `function isRedisHealthy(): boolean` — packages/api/src/config/redis.ts (21 connections)
-- logPartnerEvent `async function logPartnerEvent(params: { partnerId?: string; organizationId?: string; action: PartnerAuditAction; actor: string; actorType: string; details: Record<string, unknown>; request?: FastifyRequest; }): Promise<void` — packages/api/src/modules/partner/audit-logger.ts (20 connections)
-
-## Hotspots (auto — CK)
-
-- `dependencies` — 401 connections, change_freq=0
-- `packages/api/src/modules/shared/repository-logger.ts` — 379 connections, change_freq=0
-- `packages/api/src/config/database.ts` — 188 connections, change_freq=0
-- `dependencies` — 180 connections, change_freq=0
-- `packages/api/src/modules/shared/repository-logger.ts` — 170 connections, change_freq=0
 
 ## Overview
 

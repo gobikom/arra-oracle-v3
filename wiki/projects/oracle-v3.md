@@ -10,50 +10,7 @@ project: github.com/gobikom/arra-oracle-v3
 tags: [wiki, oracle-v3]
 ---
 
-
-
-
-
 # Oracle v3 (Arra)
-
-## Code Structure (auto — CK, refreshed 2026-08-01)
-
-- frontend/src: 268 functions, 45 interfaces, 6 types
-- src/vector: 9 classes, 98 functions, 7 interfaces, 2 types
-- src: 3 classes, 62 functions, 15 interfaces, 1 type
-- src/tools: 57 functions, 23 interfaces, 1 type
-- src/server: 40 functions, 9 interfaces
-- src/process-manager: 39 functions, 7 interfaces, 1 type
-- src/oauth: 2 classes, 37 functions, 7 interfaces
-- src/indexer: 1 class, 30 functions, 8 interfaces, 1 type, 3 variables
-- src/trace: 16 functions, 12 interfaces
-- src/forum: 13 functions, 10 interfaces, 2 types
-- src/routes: 25 functions
-- src/vault: 18 functions, 7 interfaces
-- src/cli: 21 functions, 1 interface
-- scripts: 16 functions, 1 interface
-- src/integration: 15 functions, 2 interfaces
-
-## Entry Points (auto — CK)
-
-- printJson `function printJson(data: unknown): void` — src/cli/format.ts (14 connections)
-- createLearning `function createLearning(deps: LearnDeps, input: LearnInput): LearnResult` — src/tools/learn.ts (14 connections)
-- ensureServerRunning `async function ensureServerRunning(options: EnsureServerOptions = {}): Promise<boolean` — src/ensure-server.ts (13 connections)
-- registerOAuthRoutes `function registerOAuthRoutes(app: Hono): void` — src/oauth/routes.ts (13 connections)
-- oracleFetch `async function oracleFetch<T = any>(path: string, options?: FetchOptions): Promise<T` — src/cli/http.ts (12 connections)
-- registerVault `function registerVault(program: Command): void` — src/cli/commands/vault.ts (11 connections)
-- detectProject `function detectProject(cwd?: string): string | null` — src/server/project-detect.ts (11 connections)
-- syncVault `function syncVault(opts: { dryRun?: boolean; repoRoot: string }): SyncResult` — src/vault/handler.ts (11 connections)
-- getSetting `function getSetting(key: string): string | null` — src/db/index.ts (11 connections)
-- createVectorStore `function createVectorStore(config: VectorStoreConfig = {}): VectorStoreAdapter` — src/vector/factory.ts (10 connections)
-
-## Hotspots (auto — CK)
-
-- `src/routes/supersede.ts` — 76 connections, change_freq=0
-- `src/vector/factory.ts` — 75 connections, change_freq=0
-- `src/process-manager/logger.ts` — 75 connections, change_freq=0
-- `frontend/src/pages/Graph.tsx` — 54 connections, change_freq=0
-- `dependencies` — 50 connections, change_freq=0
 
 ## Overview
 

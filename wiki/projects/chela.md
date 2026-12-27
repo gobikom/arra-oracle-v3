@@ -10,17 +10,7 @@ project: github.com/gobikom/chela
 tags: [wiki, chela, agent-harness, rust, benchmark]
 ---
 
-
-
 # chela 🦞
-
-## Code Structure (auto — CK, refreshed 2026-08-01)
-
-- (no indexed symbols)
-
-## Entry Points (auto — CK)
-
-- (no exported functions/classes detected)
 
 ## Code Structure (manual — refreshed 2026-09-10 @ b001996)
 
