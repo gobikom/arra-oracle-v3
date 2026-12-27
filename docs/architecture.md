@@ -85,11 +85,14 @@ Exposes tools to Claude via Model Context Protocol (stdio transport):
 | `arra_concepts` | List concept tags |
 | `arra_supersede` | Mark document as superseded |
 | `arra_handoff` | Save session context |
+| `session_handoff` | Save a session handoff (database only, not searchable) |
+| `session_resume` | Get the newest handoff of a project |
 | `arra_inbox` | List pending handoffs |
+| `arra_verify` | Check indexed documents against the files on disk |
 | `arra_thread` / `arra_threads` / `arra_thread_read` / `arra_thread_update` | Thread management |
 | `arra_trace` / `arra_trace_list` / `arra_trace_get` / `arra_trace_link` / `arra_trace_unlink` / `arra_trace_chain` | Trace system |
 
-The same 20 tools are also available via the Streamable HTTP transport at `/mcp` (`src/mcp-transport.ts`).
+The same 22 tools are also available via the Streamable HTTP transport at `/mcp` (`src/mcp-transport.ts`).
 
 ### HTTP Server (`src/server.ts`)
 

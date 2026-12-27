@@ -91,7 +91,7 @@ export function logThreatBlock(text: string, threats: ThreatMatch[], source: str
 
   // File log (always — low-cost, no dependencies)
   try {
-    const logDir = join(import.meta.dir ?? __dirname, "..", "..", "ψ", "security");
+    const logDir = process.env.ORACLE_THREAT_LOG_DIR || join(import.meta.dir ?? __dirname, "..", "..", "ψ", "security");
     mkdirSync(logDir, { recursive: true });
     const logFile = join(logDir, "threat-scan.log");
     appendFileSync(logFile, `${ts} | ${source} | ${names} | ${preview}\n`);

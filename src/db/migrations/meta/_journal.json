@@ -64,6 +64,13 @@
       "when": 1752192000000,
       "tag": "0008_add_threat_scan_log",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798376944851,
+      "tag": "0009_session_handoffs",
+      "breakpoints": true
     }
   ]
 }

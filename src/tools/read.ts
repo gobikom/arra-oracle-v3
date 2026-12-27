@@ -8,6 +8,8 @@
 import fs from 'fs';
 import path from 'path';
 import { getVaultPsiRoot } from '../vault/handler.ts';
+import { DB_PATH } from '../config.ts';
+import { MARKER_FILE } from './session-marker.ts';
 import type { ToolContext, ToolResponse, OracleReadInput } from './types.ts';
 import { sanitizeOutput } from '../security/threat-scanner.ts';
 
@@ -81,6 +83,20 @@ function resolveFilePath(
   return null;
 }
 
+/** Files that hold session handoff text: the marker and the database. */
+export function holdsSessionText(resolvedPath: string): boolean {
+  const name = path.basename(resolvedPath).toLowerCase();
+  // DB_PATH may be a symlink; the database, -wal and -shm then sit at its target.
+  let realDb = DB_PATH;
+  try {
+    realDb = fs.realpathSync(DB_PATH);
+  } catch { /* no database yet */ }
+  return name === MARKER_FILE
+    || (name.startsWith('.handoff.') && name.endsWith('.tmp'))
+    || name.startsWith(path.basename(DB_PATH).toLowerCase())
+    || resolvedPath.toLowerCase().startsWith(realDb.toLowerCase());
+}
+
 /** Security check: verify resolved path is within allowed roots */
 function isPathAllowed(resolvedPath: string, repoRoot: string, ghqRoot: string): boolean {
   try {
@@ -128,8 +144,11 @@ export async function handleRead(ctx: ToolContext, input: OracleReadInput): Prom
   const ghqRoot = detectGhqRoot(ctx.repoRoot);
   const resolvedPath = resolveFilePath(sourceFile!, ctx.repoRoot, ghqRoot);
 
+  const allowed = resolvedPath !== null && isPathAllowed(resolvedPath, ctx.repoRoot, ghqRoot);
+  const refused = allowed && holdsSessionText(resolvedPath);
+
   // File found on disk
-  if (resolvedPath && isPathAllowed(resolvedPath, ctx.repoRoot, ghqRoot)) {
+  if (allowed && !refused) {
     const content = sanitizeOutput(fs.readFileSync(resolvedPath, 'utf-8'));
     return {
       content: [{
@@ -171,7 +190,9 @@ export async function handleRead(ctx: ToolContext, input: OracleReadInput): Prom
     content: [{
       type: 'text',
       text: JSON.stringify({
-        error: `File not found: ${sourceFile}`,
+        error: refused
+          ? `File refused: ${sourceFile} holds session handoff data`
+          : `File not found: ${sourceFile}`,
         source_file: sourceFile,
         ...(project ? { project } : {}),
       }),

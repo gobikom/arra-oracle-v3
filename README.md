@@ -110,7 +110,7 @@ bun run server       # HTTP API + MCP on :47778
 
 ## MCP Tools
 
-20 tools available via Claude Code and Streamable HTTP:
+22 tools available via Claude Code and Streamable HTTP:
 
 | Tool | Description |
 |------|-------------|
@@ -122,6 +122,8 @@ bun run server       # HTTP API + MCP on :47778
 | `arra_concepts` | List concept tags |
 | `arra_supersede` | Mark documents as superseded |
 | `arra_handoff` | Save session context |
+| `session_handoff` | Save a session handoff (database only, not searchable) |
+| `session_resume` | Get the newest handoff of a project |
 | `arra_inbox` | List pending handoffs |
 | `arra_thread` | Start a multi-turn discussion thread |
 | `arra_threads` | List threads |
@@ -134,6 +136,14 @@ bun run server       # HTTP API + MCP on :47778
 | `arra_trace_unlink` | Unlink traces |
 | `arra_trace_chain` | View full linked trace chain |
 | `arra_______IMPORTANT` | Workflow guide (auto-injected) |
+
+`session_resume` returns the handoff with the latest creation time; equal times are settled by save order.
+`session_handoff` limits, checked before the threat scan: `context` 100,000 characters, `project` 200,
+50 claims, 2,000 characters per claim field.
+
+If `~/.task-state/<project>/` exists, `session_handoff` also refreshes `handoff-mcp.md` in it. The project
+name must be lowercase letters, digits and hyphens, not start with a hyphen, and have at most 64 characters;
+otherwise the reply carries a warning. `~/.task-state` itself may be a symlink; symlinks below it are refused.
 
 ## Vault CLI
 
