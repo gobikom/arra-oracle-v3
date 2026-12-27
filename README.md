@@ -145,6 +145,24 @@ If `~/.task-state/<project>/` exists, `session_handoff` also refreshes `handoff-
 name must be lowercase letters, digits and hyphens, not start with a hyphen, and have at most 64 characters;
 otherwise the reply carries a warning. `~/.task-state` itself may be a symlink; symlinks below it are refused.
 
+### Import and check session handoffs
+
+```bash
+bun src/scripts/import-sessions.ts <file.jsonl> --dry-run   # validate and count; opens no database
+bun src/scripts/import-sessions.ts <file.jsonl>             # import
+bun src/scripts/import-sessions.ts <file.jsonl> --check     # compare file and database
+bun src/scripts/import-sessions.ts --export <out.jsonl>     # new file, mode 0600, never overwritten
+```
+
+One JSON object per line: `id` (UUID), `category`, `project`, `handoff_type`, `text`, `verify_claims`
+(list or null), `timestamp` (ISO 8601 with an offset) and `source` (string or null). Only `category`
+`session` is imported. Rows keep their original time and pass the same limits and threat scan as
+`session_handoff`. Re-running adds nothing; a stored row is never changed. An imported `source` is
+stored as `import:<source>`. `--check` and `--export` need an existing database; they change no handoff
+row, but opening it applies pending migrations as the server does. The database is the server's
+(`ORACLE_DB_PATH` or `ORACLE_DATA_DIR`). Exit code: 0 ok, 1 a row was refused, missing, different or
+in conflict, or there were no session rows, 2 wrong usage.
+
 ## Vault CLI
 
 Global CLI for managing the Oracle knowledge vault:
