@@ -171,6 +171,10 @@ export function registerOAuthRoutes(app: Hono): void {
         || !isOptionalString(client_id) || !isOptionalString(client_secret)
         || !isOptionalString(scope) || !isOptionalString(resource)
       ) {
+        getOAuthProvider().logRefreshRefusal(
+          'invalid_request',
+          typeof client_id === 'string' ? client_id : undefined,
+        );
         return c.json(
           { error: 'invalid_request', error_description: 'missing or malformed parameters' },
           400,
@@ -224,8 +228,8 @@ export function registerOAuthRoutes(app: Hono): void {
   app.post('/revoke', async (c) => {
     // Finding #17.5: RFC 7009 §2.1 requires the revocation endpoint to
     // authenticate the client. We accept HTTP Basic (preferred) or
-    // client_id/client_secret in the form body (fallback). Both together
-    // is a 400 per RFC 6749 §2.3.1. Unauthenticated calls are 401 with
+    // client_id/client_secret in the form body (fallback). Two secrets are
+    // a 400 per RFC 6749 §2.3.1. Unauthenticated calls are 401 with
     // WWW-Authenticate per RFC 7009.
     const authHeader = c.req.header('Authorization') ?? '';
 
@@ -245,21 +249,25 @@ export function registerOAuthRoutes(app: Hono): void {
         token: params.get('token') ?? undefined,
       };
     } else {
+      let body: Record<string, unknown> = {};
       try {
-        const body = (await c.req.json()) as Record<string, string>;
-        formBody = {
-          client_id: body.client_id,
-          client_secret: body.client_secret,
-          token: body.token,
-        };
+        body = (await c.req.json() ?? {}) as Record<string, unknown>;
       } catch {
         // No parseable body — still go through auth check below (will
         // fail without credentials in either Basic or form body).
       }
+      const { client_id, client_secret, token } = body;
+      if (!isOptionalString(client_id) || !isOptionalString(client_secret) || !isOptionalString(token)) {
+        return c.json(
+          { error: 'invalid_request', error_description: 'parameters must be strings' },
+          400,
+        );
+      }
+      formBody = { client_id, client_secret, token };
     }
 
     const provider = getOAuthProvider();
-    const authResult = provider.authenticateRevokeRequest(authHeader, {
+    const authResult = provider.authenticateClient(authHeader, {
       client_id: formBody.client_id,
       client_secret: formBody.client_secret,
     });

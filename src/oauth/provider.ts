@@ -8,6 +8,7 @@
  *
  * Design decisions:
  * - Refresh tokens rotate on every use; replaying a used one revokes its whole family
+ * - A refresh-token family ends REFRESH_FAMILY_MAX_AGE_MS after sign-in, however often it rotates
  * - Single PIN, single user (same as PSak)
  * - Atomic file writes for crash safety (temp file + rename)
  * - crypto.timingSafeEqual for PIN comparison to prevent timing attacks
@@ -15,9 +16,8 @@
  */
 
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'crypto';
-import { writeFileSync, readFileSync, renameSync, existsSync, mkdirSync, chmodSync, rmSync } from 'fs';
+import { writeFileSync, readFileSync, renameSync, existsSync, mkdirSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
-import { tmpdir } from 'os';
 
 import { MCP_OAUTH_PIN, MCP_EXTERNAL_URL, ORACLE_DATA_DIR, MCP_AUTH_TOKEN } from '../config.ts';
 import type {
@@ -27,6 +27,8 @@ import type {
 export const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 export const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days from the last rotation
+// Absolute limit from the PIN sign-in, however often the token is rotated: 180 days.
+export const REFRESH_FAMILY_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
 // A client that never received the rotation response may retry with the old token this long.
 export const REFRESH_RETRY_WINDOW_MS = 60 * 1000;
 
@@ -55,6 +57,13 @@ interface IssuedCode {
   code_challenge: string;
   resource?: string;
   issued_at: number;
+}
+
+/** A family revoked in memory whose removal is not on disk yet. */
+interface UnsavedRevocation {
+  client_id: string;
+  /** Keys of the removed tokens, so /revoke can still recognise them. */
+  keys: Set<string>;
 }
 
 /** Rate-limit window for the single-user PIN flow */
@@ -160,9 +169,10 @@ export class OAuthProvider {
   // this.state is not yet assigned — doing so would serialize `undefined`.
   private needsPostLoadSave = false;
 
-  // Set when a replayed family was revoked in memory but could not be saved.
-  // The expiry sweep retries the save, so a restart does not revive the family.
-  private hasUnsavedRevocation = false;
+  // Families revoked in memory whose removal could not be saved, by family_id.
+  // The expiry sweep retries, and any successful save settles them, because
+  // every save writes the whole state. Until then a restart revives them.
+  private readonly unsavedRevocations: Map<string, UnsavedRevocation> = new Map();
 
   private static readonly MAX_PIN_ATTEMPTS = 10;
   private static readonly PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
@@ -193,24 +203,34 @@ export class OAuthProvider {
     // .unref() so the timer does NOT keep the Node event loop alive — the
     // process can still exit cleanly on SIGINT/SIGTERM. Test code that
     // wants to tick the sweep manually still has runExpirySweep().
-    const sweepTimer = setInterval(() => {
-      try {
-        this.cleanExpiredTokens();
-        this.sweepFailureCount = 0;
-      } catch (err) {
-        // Escalate after 3 consecutive failures — a single transient error
-        // (e.g., a brief fs hiccup) logs as a warning, but a sustained
-        // problem (disk full, permissions drift) escalates to error so an
-        // operator watching logs can distinguish "noise" from "real".
-        this.sweepFailureCount += 1;
-        const level = this.sweepFailureCount >= 3 ? 'error' : 'warn';
-        console[level](
-          `[OAuth] Periodic expiry sweep failed (consecutive=${this.sweepFailureCount}):`,
-          err,
-        );
-      }
-    }, AUTH_CODE_TTL_MS);
+    const sweepTimer = setInterval(() => this.sweepAndLogFailure(), AUTH_CODE_TTL_MS);
     sweepTimer.unref();
+  }
+
+  /** Run the expiry sweep; a failed save is logged, never thrown. */
+  private sweepAndLogFailure(): void {
+    try {
+      this.cleanExpiredTokens();
+      this.sweepFailureCount = 0;
+    } catch (err) {
+      // Escalate after 3 consecutive failures — a single transient error
+      // (e.g., a brief fs hiccup) logs as a warning, but a sustained
+      // problem (disk full, permissions drift) escalates to error so an
+      // operator watching logs can distinguish "noise" from "real".
+      this.sweepFailureCount += 1;
+      const level = this.sweepFailureCount >= 3 ? 'error' : 'warn';
+      console[level](
+        `[OAuth] Expiry sweep failed (consecutive=${this.sweepFailureCount}, `
+        + `unsaved revocations: ${this.describeUnsavedRevocations() || 'none'}):`,
+        err,
+      );
+    }
+  }
+
+  private describeUnsavedRevocations(): string {
+    return [...this.unsavedRevocations]
+      .map(([familyId, { client_id }]) => `client=${client_id} family=${this.familyRef(familyId)}`)
+      .join(', ');
   }
 
   // ─── State persistence ───────────────────────────────────────────────────
@@ -228,7 +248,14 @@ export class OAuthProvider {
       // recovering from a backup); we just fill in defaults.
       if (!parsed.clients || typeof parsed.clients !== 'object') parsed.clients = {};
       if (!parsed.tokens || typeof parsed.tokens !== 'object') parsed.tokens = {};
-      if (!parsed.refreshTokens || typeof parsed.refreshTokens !== 'object') parsed.refreshTokens = {};
+      const { refreshTokens } = parsed;
+      if (!refreshTokens || typeof refreshTokens !== 'object' || Array.isArray(refreshTokens)) {
+        // Absent is normal (older file); anything else means sessions are lost.
+        if (refreshTokens !== undefined) {
+          console.warn('[OAuth] Malformed refreshTokens in the state file — dropped; clients must sign in again');
+        }
+        parsed.refreshTokens = {};
+      }
 
       // Finding #17.4: warn on grandfathered invalid redirect_uris. Do NOT
       // delete or auto-migrate — operator must re-register. ("Nothing
@@ -304,23 +331,30 @@ export class OAuthProvider {
     }
   }
 
-  /** Atomic write: write to temp file then rename — crash-safe. Sets 0600 permissions. */
+  /**
+   * Atomic write: write to temp file then rename — crash-safe. The temp file
+   * is 0600 from creation and never an existing file or link ('wx'). Its fixed
+   * name lets the next save replace one that a crash left behind.
+   */
   private saveState(): void {
-    let tmp: string | null = null;
+    const tmp = `${this.stateFile}.tmp`;
     try {
       const dir = dirname(this.stateFile);
       if (!existsSync(dir)) {
         mkdirSync(dir, { recursive: true });
       }
-      tmp = join(tmpdir(), `.oauth-state-${Date.now()}-${randomBytes(4).toString('hex')}.tmp`);
-      writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf-8');
-      chmodSync(tmp, 0o600);
+      rmSync(tmp, { force: true });
+      writeFileSync(tmp, JSON.stringify(this.state, null, 2), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
       renameSync(tmp, this.stateFile);
     } catch (err) {
-      if (tmp && existsSync(tmp)) {
+      if (existsSync(tmp)) {
         rmSync(tmp, { force: true });
       }
       throw new Error('[OAuth] Failed to persist OAuth state to disk', { cause: err });
+    }
+    if (this.unsavedRevocations.size > 0) {
+      console.log(`[OAuth] Pending revocations are now saved: ${this.describeUnsavedRevocations()}`);
+      this.unsavedRevocations.clear();
     }
   }
 
@@ -341,25 +375,28 @@ export class OAuthProvider {
     }
   }
 
+  /** Drop everything that has expired, then save if needed. Throws if the save fails. */
   private cleanExpiredTokens(): void {
     const now = Date.now();
-    let changed = this.hasUnsavedRevocation;
+    let changed = this.unsavedRevocations.size > 0;
     for (const [token, data] of Object.entries(this.state.tokens)) {
       if (data.expires_at < now) {
         delete this.state.tokens[token];
         changed = true;
       }
     }
-    const refreshTokens = this.refreshRecords();
-    for (const [key, data] of Object.entries(refreshTokens)) {
-      if (data.expires_at < now) {
-        delete refreshTokens[key];
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.saveState();
-      this.hasUnsavedRevocation = false;
+    // A family lives as long as its unused refresh token. Its used records stay
+    // until then, even past their own expiry, so a replay is always detected.
+    const refreshRecords = Object.values(this.refreshRecords());
+    const liveFamilies = new Set(refreshRecords
+      .filter((data) => data.used_at === undefined && data.expires_at >= now && !this.isFamilyTooOld(data, now))
+      .map((data) => data.family_id));
+    const deadFamilies = new Set(refreshRecords
+      .map((data) => data.family_id)
+      .filter((familyId) => !liveFamilies.has(familyId)));
+    if (deadFamilies.size > 0) {
+      this.removeFamilies(deadFamilies);
+      changed = true;
     }
 
     // Clean expired pending authorizations
@@ -384,6 +421,9 @@ export class OAuthProvider {
     if (this.pinAttemptWindow && now > this.pinAttemptWindow.resetAt) {
       this.pinAttemptWindow = null;
     }
+
+    // Last, so a failed save cannot skip the in-memory cleanup above.
+    if (changed) this.saveState();
   }
 
   // ─── Token key hashing (finding #17.7) ──────────────────────────────────
@@ -590,7 +630,7 @@ export class OAuthProvider {
     }
 
     // Clean stale entries before enforcing the cap
-    this.cleanExpiredTokens();
+    this.sweepAndLogFailure();
 
     if (this.pendingAuthorizations.size >= OAuthProvider.MAX_PENDING_AUTHORIZATIONS) {
       console.warn('[OAuth] /authorize rejected: too many pending authorizations');
@@ -788,8 +828,13 @@ export class OAuthProvider {
     let response!: TokenResponse;
     try {
       this.commitTokenChange(() => {
-        response = this.storeAccessToken({ ...grant, family_id });
-        if (family_id) response.refresh_token = this.storeRefreshToken({ ...grant, family_id }).token;
+        const access = this.storeAccessToken({ ...grant, family_id });
+        response = access.response;
+        if (family_id) {
+          response.refresh_token = this.storeRefreshToken({
+            ...grant, family_id, family_created_at: Date.now(), access_key: access.key,
+          }).token;
+        }
       });
     } catch (error) {
       console.error('[OAuth] Access token issuance aborted: failed to persist state', error);
@@ -811,20 +856,52 @@ export class OAuthProvider {
     return Array.isArray(client?.grant_types) && client.grant_types.includes('refresh_token');
   }
 
-  /** Add a new access token under its hash (finding #17.7). Does not save. */
-  private storeAccessToken(data: Omit<OAuthTokenData, 'expires_at'>): TokenResponse {
+  /** Short name of a family for log lines. The id is random and is not a credential. */
+  private familyRef(familyId: string): string {
+    return familyId.slice(0, 8);
+  }
+
+  /**
+   * End of the family's absolute lifetime. A record without a creation time
+   * counts from its own issue, the earliest moment it proves.
+   */
+  private familyEndsAt(data: OAuthRefreshTokenData): number {
+    return this.familyCreatedAt(data) + REFRESH_FAMILY_MAX_AGE_MS;
+  }
+
+  private familyCreatedAt(data: OAuthRefreshTokenData): number {
+    return data.family_created_at ?? data.expires_at - REFRESH_TOKEN_TTL_MS;
+  }
+
+  private isFamilyTooOld(data: OAuthRefreshTokenData, now: number): boolean {
+    return this.familyEndsAt(data) < now;
+  }
+
+  /**
+   * Add a new access token under its hash (finding #17.7). Does not save.
+   * It never outlives `latestExpiry`, the end of its family.
+   */
+  private storeAccessToken(
+    data: Omit<OAuthTokenData, 'expires_at'>,
+    latestExpiry = Infinity,
+  ): { response: TokenResponse; key: string } {
     const access_token = randomBytes(32).toString('hex');
-    this.state.tokens[this.hashToken(access_token)] = {
-      ...data,
-      scopes: [...data.scopes],
-      expires_at: Date.now() + TOKEN_TTL_MS,
+    const key = this.hashToken(access_token);
+    const now = Date.now();
+    const expires_at = Math.min(now + TOKEN_TTL_MS, latestExpiry);
+    this.state.tokens[key] = { ...data, scopes: [...data.scopes], expires_at };
+    return {
+      response: { access_token, token_type: 'bearer', expires_in: Math.floor((expires_at - now) / 1000) },
+      key,
     };
-    return { access_token, token_type: 'bearer', expires_in: Math.floor(TOKEN_TTL_MS / 1000) };
   }
 
   /** Add a new, unused refresh token under its hash. Does not save. */
   private storeRefreshToken(
-    data: Pick<OAuthRefreshTokenData, 'client_id' | 'scopes' | 'resource' | 'family_id'>,
+    data: Pick<
+      OAuthRefreshTokenData,
+      'client_id' | 'scopes' | 'resource' | 'family_id' | 'family_created_at' | 'access_key'
+    >,
   ): { token: string; key: string } {
     const token = randomBytes(32).toString('hex');
     const key = this.hashToken(token);
@@ -833,18 +910,33 @@ export class OAuthProvider {
       scopes: [...data.scopes],
       resource: data.resource,
       family_id: data.family_id,
+      family_created_at: data.family_created_at,
+      access_key: data.access_key,
       expires_at: Date.now() + REFRESH_TOKEN_TTL_MS,
     };
     return { token, key };
   }
 
-  /** Drop every access and refresh token of a family. Does not save. */
-  private removeFamily(familyId: string): void {
+  /** Drop every access and refresh token of the families; returns their keys. Does not save. */
+  private removeFamilies(familyIds: Set<string>): Set<string> {
+    const removed = new Set<string>();
     for (const records of [this.state.tokens, this.refreshRecords()]) {
       for (const [key, data] of Object.entries(records)) {
-        if (data.family_id === familyId) delete records[key];
+        if (data.family_id === undefined || !familyIds.has(data.family_id)) continue;
+        delete records[key];
+        removed.add(key);
       }
     }
+    return removed;
+  }
+
+  /**
+   * Log a refused refresh. Only the reason and the client id are logged, and
+   * an id that is not registered is caller-supplied text, so it is left out.
+   */
+  logRefreshRefusal(reason: string, clientId?: string): void {
+    const known = clientId !== undefined && Object.hasOwn(this.state.clients, clientId);
+    console.warn(`[OAuth] Token refresh refused: ${reason} (client=${known ? clientId : 'unknown'})`);
   }
 
   /**
@@ -855,13 +947,13 @@ export class OAuthProvider {
   private authenticateRefreshRequest(
     authHeader: string,
     body: { client_id?: string; client_secret?: string },
-  ): ReturnType<OAuthProvider['authenticateRevokeRequest']> {
+  ): ReturnType<OAuthProvider['authenticateClient']> {
     const sentCredential = body.client_secret !== undefined || /^basic/i.test(authHeader);
     if (!sentCredential && body.client_id) {
       const client = this.getClient(body.client_id);
       if (client?.token_endpoint_auth_method === 'none') return { ok: true, clientId: body.client_id };
     }
-    return this.authenticateRevokeRequest(authHeader, body);
+    return this.authenticateClient(authHeader, body);
   }
 
   /**
@@ -871,7 +963,10 @@ export class OAuthProvider {
    * never exceeds the original grant, and a family has at most one unused
    * refresh token. A replayed token ends the family.
    *
-   * Every check before the `used_at` decision leaves the token untouched.
+   * Replay is decided right after client authentication and binding, so
+   * neither an expired token nor a wrong scope or resource can hide it. The
+   * other refusals leave the token untouched, except that a family past its
+   * maximum age is ended.
    */
   exchangeRefreshToken(
     authHeader: string,
@@ -888,33 +983,23 @@ export class OAuthProvider {
       client_secret: params.client_secret,
     });
     if (!auth.ok) {
+      this.logRefreshRefusal(auth.error, auth.clientId ?? params.client_id);
       return { error: auth.error, error_description: auth.errorDescription, status: auth.status };
     }
     const { clientId } = auth;
-    if (!this.clientAllowsRefresh(this.getClient(clientId))) {
-      return { error: 'unauthorized_client', status: 400 };
-    }
+    const refuse = (error: string, reason = error) => {
+      this.logRefreshRefusal(reason, clientId);
+      return { error, status: 400 };
+    };
+    if (!this.clientAllowsRefresh(this.getClient(clientId))) return refuse('unauthorized_client');
 
     const key = this.hashToken(params.refresh_token);
     const current = this.refreshRecords()[key];
     // Unknown, foreign, expired and replayed tokens share one answer, so a
     // client learns nothing about tokens that are not its own.
-    const invalidGrant = { error: 'invalid_grant', status: 400 };
-    if (!current) return invalidGrant;
-    if (current.client_id !== clientId) {
-      console.warn(`[OAuth] Client ${clientId} presented a refresh token of another client — refused`);
-      return invalidGrant;
-    }
+    if (!current) return refuse('invalid_grant', 'unknown_token');
+    if (current.client_id !== clientId) return refuse('invalid_grant', 'token_of_another_client');
     const now = Date.now();
-    if (current.expires_at < now) return invalidGrant;
-
-    if (params.resource && params.resource !== current.resource) {
-      return { error: 'invalid_target', status: 400 };
-    }
-    const requested = [...new Set((params.scope ?? '').split(' ').filter(Boolean))];
-    if (!requested.every((scope) => current.scopes.includes(scope))) {
-      return { error: 'invalid_scope', status: 400 };
-    }
 
     // A used token is accepted once more only while its successor is unused:
     // the client most likely never received the previous response.
@@ -923,29 +1008,42 @@ export class OAuthProvider {
       && current.successor !== undefined
       && this.refreshRecords()[current.successor] !== undefined
       && this.refreshRecords()[current.successor].used_at === undefined;
-    if (current.used_at !== undefined && !isRetry) {
-      return this.endReplayedFamily(current) ? invalidGrant : {
+    const isReplay = current.used_at !== undefined && !isRetry;
+    if (isReplay || this.isFamilyTooOld(current, now)) {
+      const saved = this.endFamily(current, isReplay ? 'refresh token replay detected' : 'maximum age reached');
+      return saved ? { error: 'invalid_grant', status: 400 } : {
         error: 'temporarily_unavailable',
         error_description: 'failed to persist token state',
         status: 503,
       };
     }
 
+    if (current.expires_at < now) return refuse('invalid_grant', 'expired_token');
+    if (params.resource && params.resource !== current.resource) return refuse('invalid_target');
+    const requested = [...new Set((params.scope ?? '').split(' ').filter(Boolean))];
+    if (!requested.every((scope) => current.scopes.includes(scope))) return refuse('invalid_scope');
+
     let response!: TokenResponse;
     try {
       this.commitTokenChange(() => {
         const records = this.refreshRecords();
-        // used_at 0 lies outside every retry window: presenting it is a replay.
-        if (isRetry) records[current.successor!] = { ...records[current.successor!], used_at: 0 };
-        const next = this.storeRefreshToken(current);
-        records[key] = { ...current, used_at: current.used_at ?? now, successor: next.key };
-        response = this.storeAccessToken({
+        if (isRetry) {
+          const superseded = records[current.successor!];
+          // used_at 0 lies outside every retry window: presenting it is a replay.
+          records[current.successor!] = { ...superseded, used_at: 0 };
+          if (superseded.access_key) delete this.state.tokens[superseded.access_key];
+        }
+        const access = this.storeAccessToken({
           client_id: current.client_id,
           scopes: requested.length > 0 ? requested : current.scopes,
           resource: current.resource,
           family_id: current.family_id,
+        }, this.familyEndsAt(current));
+        const next = this.storeRefreshToken({
+          ...current, family_created_at: this.familyCreatedAt(current), access_key: access.key,
         });
-        response.refresh_token = next.token;
+        records[key] = { ...current, used_at: current.used_at ?? now, successor: next.key };
+        response = { ...access.response, refresh_token: next.token };
       });
     } catch (error) {
       console.error('[OAuth] Token refresh aborted: failed to persist state', error);
@@ -956,24 +1054,31 @@ export class OAuthProvider {
       };
     }
 
+    if (isRetry) {
+      console.warn(
+        `[OAuth] Used refresh token accepted again within the retry window: client=${clientId} `
+        + `family=${this.familyRef(current.family_id)} — previous pair superseded`,
+      );
+    }
     console.log(`[OAuth] Access token refreshed for client: ${clientId}`);
     return response;
   }
 
   /**
-   * Revoke the family of a replayed refresh token. Returns false if the
+   * Revoke the whole family of a refresh token. Returns false if the
    * revocation could not be saved. It then stays in force in memory (never
-   * rolled back) and the expiry sweep retries the save.
+   * rolled back) and the next save, at the latest the expiry sweep's, stores it.
    */
-  private endReplayedFamily(replayed: OAuthRefreshTokenData): boolean {
-    this.removeFamily(replayed.family_id);
-    console.warn(`[OAuth] Refresh token replay detected for client ${replayed.client_id} — token family revoked`);
+  private endFamily({ family_id, client_id }: OAuthRefreshTokenData, reason: string): boolean {
+    const keys = this.removeFamilies(new Set([family_id]));
+    const label = `client=${client_id} family=${this.familyRef(family_id)}`;
+    console.warn(`[OAuth] Token family revoked — ${reason}: ${label}`);
     try {
       this.saveState();
       return true;
     } catch (error) {
-      this.hasUnsavedRevocation = true;
-      console.error('[OAuth] Replay revocation failed to persist — active in memory only', error);
+      this.unsavedRevocations.set(family_id, { client_id, keys });
+      console.error(`[OAuth] Family revocation failed to persist — active in memory only: ${label}`, error);
       return false;
     }
   }
@@ -1050,10 +1155,17 @@ export class OAuthProvider {
    * Hash-before-lookup (finding #17.7): the map is keyed by sha256(token),
    * so the dict-access timing side-channel is closed here as it is in
    * verifyAccessToken and exchangeAuthorizationCode.
+   *
+   * Throws if the revocation is not on disk afterwards, including when the
+   * family was already revoked in memory but never saved.
    */
   revokeToken(token: string, authenticatedClientId?: string): void {
     const tokenKey = this.hashToken(token);
-    const current = this.state.tokens[tokenKey] ?? this.refreshRecords()[tokenKey];
+    const stored = this.state.tokens[tokenKey] ?? this.refreshRecords()[tokenKey];
+    const unsaved = stored
+      ? undefined
+      : [...this.unsavedRevocations.values()].find(({ keys }) => keys.has(tokenKey));
+    const current = stored ?? unsaved;
     if (!current) return;
 
     // Finding #17.5: token-client binding. If the caller authenticated as
@@ -1070,12 +1182,23 @@ export class OAuthProvider {
       return;
     }
 
+    if (!stored) {
+      // Already revoked in memory; only the save is missing.
+      try {
+        this.saveState();
+      } catch (error) {
+        console.error('[OAuth] Token revocation still not saved — active in memory only', error);
+        throw new Error('Failed to persist token revocation', { cause: error });
+      }
+      return;
+    }
+
     // commitTokenChange restores a deep copy on failure, never the live
     // records, so a mutation made while the save fails cannot leak into the
     // rollback.
     try {
       this.commitTokenChange(() => {
-        if (current.family_id) this.removeFamily(current.family_id);
+        if (stored.family_id) this.removeFamilies(new Set([stored.family_id]));
         else delete this.state.tokens[tokenKey];
       });
       console.log(`[OAuth] Token revoked (client=${current.client_id})`);
@@ -1091,18 +1214,21 @@ export class OAuthProvider {
     }
   }
 
-  // ─── /revoke client authentication (finding #17.5) ──────────────────────
+  // ─── Client authentication (finding #17.5) ──────────────────────────────
 
   /**
-   * Authenticate a /revoke request per RFC 7009 §2.1.
+   * Authenticate the client of a /revoke request (RFC 7009 §2.1) or of a
+   * refresh on /token (RFC 6749 §6).
    *
    * Accepts client credentials via either:
    *   - HTTP Basic: `Authorization: Basic base64(client_id:client_secret)` (preferred)
    *   - Form body:  `client_id=X&client_secret=Y` (fallback)
    *
-   * Rejects with HTTP 400 if BOTH are present (RFC 6749 §2.3.1:
+   * Rejects with HTTP 400 if BOTH carry a secret (RFC 6749 §2.3.1:
    * "the client MUST NOT use more than one authentication method in each
-   * request").
+   * request"). With Basic, a `client_id` alone in the body is identification,
+   * not a second method: it is accepted if it names the same client and
+   * rejected with HTTP 400 otherwise.
    *
    * client_secret is compared via HMAC-normalised timingSafeEqual using
    * this.hmacKey — the same pattern as checkRegistrationAuth (see that
@@ -1115,16 +1241,16 @@ export class OAuthProvider {
    * attackers cannot distinguish "client does not exist" from "wrong
    * secret" by timing the response.
    */
-  authenticateRevokeRequest(
+  authenticateClient(
     authHeader: string,
     formBody: { client_id?: string; client_secret?: string },
   ):
     | { ok: true; clientId: string }
-    | { ok: false; status: 400 | 401; error: string; errorDescription: string } {
+    | { ok: false; status: 400 | 401; error: string; errorDescription: string; clientId?: string } {
     const hasBasic = authHeader.toLowerCase().startsWith('basic ');
     const hasForm = !!(formBody.client_id || formBody.client_secret);
 
-    if (hasBasic && hasForm) {
+    if (hasBasic && formBody.client_secret) {
       return {
         ok: false,
         status: 400,
@@ -1164,6 +1290,15 @@ export class OAuthProvider {
       }
       clientId = decoded.slice(0, colonIdx);
       clientSecret = decoded.slice(colonIdx + 1);
+      if (formBody.client_id && formBody.client_id !== clientId) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'invalid_request',
+          errorDescription: 'client_id does not match the Basic credentials',
+          clientId,
+        };
+      }
     } else if (hasForm) {
       clientId = formBody.client_id ?? '';
       clientSecret = formBody.client_secret ?? '';
@@ -1182,6 +1317,7 @@ export class OAuthProvider {
         status: 401,
         error: 'invalid_client',
         errorDescription: 'client_id and client_secret required',
+        clientId,
       };
     }
 
@@ -1205,6 +1341,7 @@ export class OAuthProvider {
         status: 401,
         error: 'invalid_client',
         errorDescription: 'invalid credentials',
+        clientId,
       };
     }
 
@@ -1221,6 +1358,7 @@ export class OAuthProvider {
         status: 401,
         error: 'invalid_client',
         errorDescription: 'invalid credentials',
+        clientId,
       };
     }
 

@@ -1,5 +1,5 @@
 /**
- * OAuth refresh tokens — boundary cases B1-B16 at the HTTP contract layer
+ * OAuth refresh tokens — boundary cases B1-B16 and failure handling at the HTTP contract layer
  *
  * Invariant: a refresh token yields a new access token only for the client it
  * was issued to, never with more scope than the original grant, and each grant
@@ -27,12 +27,22 @@ mock.module('../../config.ts', () => ({
   MCP_AUTH_TOKEN: randomBytes(16).toString('hex'),
 }));
 
+// Lets one test look at a file right after it is created; otherwise a pass-through.
+const realFs = { ...fs };
+let afterWrite: ((file: string) => void) | undefined;
+const writeFileSync = (...args: Parameters<typeof fs.writeFileSync>): void => {
+  realFs.writeFileSync(...args);
+  afterWrite?.(String(args[0]));
+};
+mock.module('fs', () => ({ ...realFs, default: { ...realFs, writeFileSync }, writeFileSync }));
+
 const {
-  getOAuthProvider, resetOAuthProvider, REFRESH_RETRY_WINDOW_MS, REFRESH_TOKEN_TTL_MS, TOKEN_TTL_MS,
+  getOAuthProvider, resetOAuthProvider, REFRESH_FAMILY_MAX_AGE_MS, REFRESH_RETRY_WINDOW_MS,
+  REFRESH_TOKEN_TTL_MS, TOKEN_TTL_MS,
 } = await import('../provider.ts');
 const { registerOAuthRoutes } = await import('../routes.ts');
 
-type Tokens = { access_token: string; refresh_token: string };
+type Tokens = { access_token: string; refresh_token: string; expires_in: number };
 type Fields = Record<string, string>;
 type Internals = { state: OAuthState; saveState: () => void };
 
@@ -74,7 +84,7 @@ function post(route: string, fields: Fields, headers: Fields = {}): Response | P
   });
 }
 
-const postJson = (body: unknown): Response | Promise<Response> => app.request('/token', {
+const postJson = (body: unknown, route = '/token'): Response | Promise<Response> => app.request(route, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
@@ -83,8 +93,29 @@ const postJson = (body: unknown): Response | Promise<Response> => app.request('/
 const refresh = (token: string, fields: Fields): Response | Promise<Response> =>
   post('/token', { grant_type: 'refresh_token', refresh_token: token, ...fields });
 
+const basicAuth = (id: string, secret: string): Fields => ({
+  Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`,
+});
+
+const startAuthorization = (client: OAuthClientInfo): Response | Promise<Response> =>
+  app.request(`/authorize?${new URLSearchParams({
+    response_type: 'code',
+    client_id: client.client_id,
+    redirect_uri: REDIRECT_URI,
+    code_challenge: sha256('verifier'),
+    code_challenge_method: 'S256',
+  })}`);
+
+/** The short family name that log lines use. */
+const familyOf = (refreshToken: string): string =>
+  disk().refreshTokens![sha256(refreshToken)].family_id.slice(0, 8);
+const logged = (...parts: string[]): boolean =>
+  logs.some((line) => parts.every((part) => line.includes(part)));
+
 /** Sign in with the PIN and exchange the code. */
-async function login(client: OAuthClientInfo, scope = 'read write'): Promise<Response> {
+async function login(
+  client: OAuthClientInfo, scope = 'read write', resource: string | null = RESOURCE,
+): Promise<Response> {
   const verifier = randomBytes(32).toString('base64url');
   const provider = getOAuthProvider();
   const started = provider.authorize({
@@ -93,7 +124,7 @@ async function login(client: OAuthClientInfo, scope = 'read write'): Promise<Res
     scope,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
-    resource: RESOURCE,
+    resource: resource ?? undefined,
   }) as { loginUrl: string };
   const state = new URL(started.loginUrl).searchParams.get('state')!;
   const done = provider.handleLoginCallback(state, TEST_PIN) as { redirectUri: string };
@@ -133,6 +164,7 @@ beforeEach(() => {
   for (const file of fs.readdirSync(TEST_DATA_DIR)) {
     fs.rmSync(path.join(TEST_DATA_DIR, file), { force: true, recursive: true });
   }
+  afterWrite = undefined;
   logs = [];
   for (const level of ['log', 'warn', 'error'] as const) {
     console[level] = (...args: unknown[]) => { logs.push(args.map((a) => Bun.inspect(a)).join(' ')); };
@@ -148,6 +180,7 @@ afterEach(() => {
 
 afterAll(() => {
   resetOAuthProvider();
+  mock.module('fs', () => ({ ...realFs, default: realFs }));
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
 });
 
@@ -424,16 +457,21 @@ describe('persistence', () => {
     expect(works(legacy)).toBe(true);
   });
 
-  test('B16: the sweep removes expired refresh records and keeps live access tokens', async () => {
+  test('B16: the sweep keeps used records while the family lives and drops them with it', async () => {
     const client = register();
     const first = await ok(login(client));
     advance(REFRESH_TOKEN_TTL_MS - 1000);
     const second = await ok(refresh(first.refresh_token, creds(client)));
     advance(1001);
     getOAuthProvider().runExpirySweep();
-    expect(Object.keys(disk().refreshTokens!)).toEqual([sha256(second.refresh_token)]);
+    expect(Object.keys(disk().refreshTokens!)).toEqual([sha256(first.refresh_token), sha256(second.refresh_token)]);
     expect(Object.keys(disk().tokens)).toEqual([sha256(second.access_token)]);
     expect(works(second.access_token)).toBe(true);
+
+    advance(REFRESH_TOKEN_TTL_MS + 1);
+    getOAuthProvider().runExpirySweep();
+    expect(disk().refreshTokens).toEqual({});
+    expect(disk().tokens).toEqual({});
   });
 });
 
@@ -458,5 +496,367 @@ describe('revocation', () => {
     expect(works(second.access_token)).toBe(false);
     await refused(refresh(second.refresh_token, creds(owner)), 400, 'invalid_grant');
     expect(disk().refreshTokens).toEqual({});
+  });
+});
+
+describe('unsaved revocations', () => {
+  /** A family that was ended by a replay while the disk was broken. */
+  async function unsavedReplay(): Promise<{ client: OAuthClientInfo; first: Tokens; second: Tokens; family: string }> {
+    const client = register();
+    const first = await ok(login(client));
+    const second = await ok(refresh(first.refresh_token, creds(client)));
+    const family = familyOf(first.refresh_token);
+    advance(REFRESH_RETRY_WINDOW_MS + 1);
+    await withBrokenDisk(() => refused(refresh(first.refresh_token, creds(client)), 503, 'temporarily_unavailable'));
+    logs = [];
+    return { client, first, second, family };
+  }
+
+  test('GET /authorize still works while the save fails, and the family stays revoked', async () => {
+    const { client, second, family } = await unsavedReplay();
+    await withBrokenDisk(async () => {
+      expect((await startAuthorization(client)).status).toBe(302);
+      expect(works(second.access_token)).toBe(false);
+      await refused(refresh(second.refresh_token, creds(client)), 400, 'invalid_grant');
+    });
+    expect(logged('sweep failed', client.client_id, family)).toBe(true);
+
+    expect((await startAuthorization(client)).status).toBe(302);
+    restart();
+    expect(works(second.access_token)).toBe(false);
+  });
+
+  test('any later save stores the revocation and says so', async () => {
+    const { client, second, family } = await unsavedReplay();
+    expect(logged('now saved')).toBe(false);
+    register();
+    expect(logged('now saved', client.client_id, family)).toBe(true);
+    restart();
+    expect(works(second.access_token)).toBe(false);
+  });
+
+  test.each(['refresh_token', 'access_token'] as const)('/revoke of the %s is 500 until it is saved', async (kind) => {
+    const { client, second } = await unsavedReplay();
+    await withBrokenDisk(async () => {
+      const res = await post('/revoke', { ...creds(client), token: second[kind] });
+      await refused(res, 500, 'server_error');
+      expect(works(second.access_token)).toBe(false);
+      // Tokens that were never issued still get the usual 200.
+      expect((await post('/revoke', { ...creds(client), token: 'unknown' })).status).toBe(200);
+    });
+    expect((await post('/revoke', { ...creds(client), token: second[kind] })).status).toBe(200);
+    expect(disk().refreshTokens).toEqual({});
+  });
+
+  test('/revoke by another client does not reveal the unsaved family', async () => {
+    const stranger = register();
+    const { second } = await unsavedReplay();
+    await withBrokenDisk(async () => {
+      expect((await post('/revoke', { ...creds(stranger), token: second.access_token })).status).toBe(200);
+    });
+  });
+});
+
+describe('expiry sweep', () => {
+  test('a failed save does not skip the rest of the cleanup', async () => {
+    const client = register();
+    await ok(login(client));
+    const provider = getOAuthProvider();
+    const { loginUrl } = provider.authorize({
+      client_id: client.client_id,
+      redirect_uri: REDIRECT_URI,
+      code_challenge: sha256('verifier'),
+      code_challenge_method: 'S256',
+    }) as { loginUrl: string };
+    provider.handleLoginCallback(new URL(loginUrl).searchParams.get('state')!, TEST_PIN);
+    expect(provider.getIssuedCodeCount()).toBe(1);
+    advance(REFRESH_TOKEN_TTL_MS + 1); // also past the life of the code
+    await withBrokenDisk(async () => {
+      expect(() => provider.runExpirySweep()).toThrow('disk full');
+    });
+    expect(provider.getIssuedCodeCount()).toBe(0);
+    expect(memory().refreshTokens).toEqual({});
+  });
+
+  test('a sweep with nothing to remove does not write', async () => {
+    await ok(login(register()));
+    await withBrokenDisk(async () => getOAuthProvider().runExpirySweep());
+  });
+});
+
+describe('retry within the window', () => {
+  test('is logged with the client and a short family reference', async () => {
+    const client = register();
+    const first = await ok(login(client));
+    const lost = await ok(refresh(first.refresh_token, creds(client)));
+    const isWarning = (): boolean => logged('retry window', client.client_id, familyOf(first.refresh_token));
+    expect(isWarning()).toBe(false);
+    const retried = await ok(refresh(first.refresh_token, creds(client)));
+    expect(isWarning()).toBe(true);
+    const { family_id } = disk().refreshTokens![sha256(first.refresh_token)];
+    expect(logged(family_id)).toBe(false);
+    expectNoLeak(lost.access_token, lost.refresh_token, retried.access_token, retried.refresh_token);
+  });
+
+  test('revokes the access token of the superseded pair', async () => {
+    const client = register();
+    const first = await ok(login(client));
+    const lost = await ok(refresh(first.refresh_token, creds(client)));
+    const retried = await ok(refresh(first.refresh_token, creds(client)));
+    expect(works(lost.access_token)).toBe(false);
+    expect(works(retried.access_token)).toBe(true);
+    const again = await ok(refresh(first.refresh_token, creds(client)));
+    expect(works(retried.access_token)).toBe(false);
+    expect(works(again.access_token)).toBe(true);
+  });
+
+  test('works on records from a file without the newer fields', async () => {
+    const client = register();
+    const first = await ok(login(client));
+    const lost = await ok(refresh(first.refresh_token, creds(client)));
+    const old = disk();
+    for (const record of Object.values(old.refreshTokens!)) {
+      delete record.access_key;
+      delete record.family_created_at;
+    }
+    fs.writeFileSync(STATE_FILE, JSON.stringify(old));
+    restart();
+    const retried = await ok(refresh(first.refresh_token, creds(client)));
+    expect(works(retried.access_token)).toBe(true);
+    // The pairing is unknown, so the lost access token runs until it expires.
+    expect(works(lost.access_token)).toBe(true);
+  });
+});
+
+describe('replay is decided before the other checks', () => {
+  test.each([
+    ['a wrong scope', { scope: 'admin' }, false],
+    ['a wrong resource', { resource: 'https://other.example/mcp' }, false],
+    ['an expired token', {}, true],
+  ] as [string, Fields, boolean][])('with %s', async (_name, fields, expired) => {
+    const client = register();
+    const other = register();
+    const first = await ok(login(client));
+    if (expired) advance(REFRESH_TOKEN_TTL_MS - 1000);
+    const second = await ok(refresh(first.refresh_token, creds(client)));
+    advance(REFRESH_RETRY_WINDOW_MS + 1);
+    if (expired) {
+      expect(disk().refreshTokens![sha256(first.refresh_token)].expires_at).toBeLessThan(Date.now());
+      getOAuthProvider().runExpirySweep();
+    }
+    // Another client cannot end the family this way.
+    await refused(refresh(first.refresh_token, { ...creds(other), ...fields }), 400, 'invalid_grant');
+    expect(works(second.access_token)).toBe(true);
+
+    await refused(refresh(first.refresh_token, { ...creds(client), ...fields }), 400, 'invalid_grant');
+    expect(logged('replay', client.client_id)).toBe(true);
+    expect(works(second.access_token)).toBe(false);
+    expect(disk().refreshTokens).toEqual({});
+  });
+});
+
+describe('absolute family lifetime', () => {
+  /** Rotate every 80 days, so only the family's age can end it. */
+  async function agedFamily(client: OAuthClientInfo): Promise<Tokens> {
+    let tokens = await ok(login(client));
+    for (let i = 0; i < 2; i++) {
+      advance(80 * 24 * 60 * 60 * 1000);
+      tokens = await ok(refresh(tokens.refresh_token, creds(client)));
+    }
+    return tokens;
+  }
+  const LEFT = REFRESH_FAMILY_MAX_AGE_MS - 160 * 24 * 60 * 60 * 1000;
+
+  test('a family past its maximum age is refused and ended', async () => {
+    const client = register();
+    const bystander = register();
+    const tokens = await agedFamily(client);
+    // The access token never outlives the family, and expires_in says so.
+    expect(tokens.expires_in).toBe(LEFT / 1000);
+    const other = await ok(login(bystander));
+    advance(LEFT);
+    expect(works(tokens.access_token)).toBe(true);
+    advance(1);
+    expect(works(tokens.access_token)).toBe(false);
+    logs = [];
+    await refused(refresh(tokens.refresh_token, creds(client)), 400, 'invalid_grant');
+    expect(logged('maximum age', client.client_id)).toBe(true);
+    expect(Object.keys(disk().refreshTokens!)).toEqual([sha256(other.refresh_token)]);
+  });
+
+  test('the last moment of the family still refreshes', async () => {
+    const client = register();
+    const tokens = await agedFamily(client);
+    advance(LEFT);
+    await ok(refresh(tokens.refresh_token, creds(client)));
+  });
+
+  test('the sweep removes a family past its maximum age', async () => {
+    await agedFamily(register());
+    advance(LEFT + 1);
+    getOAuthProvider().runExpirySweep();
+    expect(disk().refreshTokens).toEqual({});
+    expect(disk().tokens).toEqual({});
+  });
+
+  test('a record without a creation time counts from its own issue', async () => {
+    const client = register();
+    const issued = Date.now();
+    const first = await ok(login(client));
+    const old = disk();
+    delete old.refreshTokens![sha256(first.refresh_token)].family_created_at;
+    fs.writeFileSync(STATE_FILE, JSON.stringify(old));
+    restart();
+    advance(1000);
+    const second = await ok(refresh(first.refresh_token, creds(client)));
+    expect(disk().refreshTokens![sha256(second.refresh_token)].family_created_at).toBe(issued);
+  });
+});
+
+describe('state file', () => {
+  test('the temp file is private from creation and replaces one left by a crash', () => {
+    const modes: number[] = [];
+    afterWrite = (file) => {
+      if (file.includes('.oauth-state')) modes.push(fs.statSync(file).mode & 0o777);
+    };
+    const umask = process.umask(0);
+    try {
+      register();
+      // What a crash between write and rename leaves; the link must not be followed.
+      const victim = path.join(TEST_DATA_DIR, 'victim');
+      realFs.writeFileSync(victim, 'untouched');
+      fs.symlinkSync(victim, `${STATE_FILE}.tmp`);
+      const client = register();
+      expect(fs.readFileSync(victim, 'utf-8')).toBe('untouched');
+      expect(Object.keys(disk().clients)).toContain(client.client_id);
+    } finally {
+      process.umask(umask);
+    }
+    expect(modes).toEqual([0o600, 0o600]);
+    expect(fs.statSync(STATE_FILE).mode & 0o777).toBe(0o600);
+    expect(fs.existsSync(`${STATE_FILE}.tmp`)).toBe(false);
+  });
+
+  test.each([['null', null], ['a string', 'x'], ['an array', []]] as [string, unknown][])(
+    'refreshTokens that is %s is dropped with a warning', async (_name, value) => {
+      const client = register();
+      fs.writeFileSync(STATE_FILE, JSON.stringify({ ...disk(), refreshTokens: value }));
+      restart();
+      expect(memory().refreshTokens).toEqual({});
+      expect(logged('Malformed refreshTokens')).toBe(true);
+      await ok(login(client));
+      expect(Object.keys(disk().refreshTokens!)).toHaveLength(1);
+    });
+
+  test('a file without refreshTokens loads without a warning', () => {
+    register();
+    const { refreshTokens: _dropped, ...old } = disk();
+    fs.writeFileSync(STATE_FILE, JSON.stringify(old));
+    restart();
+    expect(memory().refreshTokens).toEqual({});
+    expect(logged('Malformed')).toBe(false);
+  });
+});
+
+describe('client authentication on refresh', () => {
+  const withBasic = (token: string, fields: Fields, headers: Fields): Response | Promise<Response> =>
+    post('/token', { grant_type: 'refresh_token', refresh_token: token, ...fields }, headers);
+
+  test('Basic plus the same client_id in the body is accepted, a different one is not', async () => {
+    const client = register();
+    const other = register();
+    const tokens = await ok(login(client));
+    const basic = basicAuth(client.client_id, client.client_secret!);
+    await refused(withBasic(tokens.refresh_token, { client_id: other.client_id }, basic), 400, 'invalid_request');
+    await refused(withBasic(tokens.refresh_token, creds(client), basic), 400, 'invalid_request');
+    await ok(withBasic(tokens.refresh_token, { client_id: client.client_id }, basic));
+  });
+
+  test('bad Basic credentials plus a client_id never fall back to a public client', async () => {
+    const client = register({ token_endpoint_auth_method: 'none' });
+    const { client_id } = client;
+    const tokens = await ok(login(client));
+    const noColon = `Basic ${Buffer.from(client_id).toString('base64')}`;
+    const bad = [
+      basicAuth(client_id, 'wrong'), basicAuth(client_id, ''),
+      { Authorization: noColon }, { Authorization: 'Basic' }, { Authorization: 'basic !!!' },
+    ];
+    for (const headers of bad) {
+      await refused(withBasic(tokens.refresh_token, { client_id }, headers), 401, 'invalid_client');
+    }
+    await refused(withBasic(tokens.refresh_token, { client_id }, basicAuth('someone', 'x')), 400, 'invalid_request');
+    await ok(refresh(tokens.refresh_token, { client_id }));
+  });
+});
+
+describe('refusals are logged', () => {
+  test('with a reason and the client id, and never with a token or caller-supplied text', async () => {
+    const client = register();
+    const other = register();
+    const { client_id } = client;
+    const plain = register({ grant_types: ['authorization_code'] });
+    const tokens = await ok(login(client));
+    const token = tokens.refresh_token;
+    const cases: [Fields, string, string][] = [
+      [{ client_id, client_secret: 'wrong' }, 'invalid_client', client_id],
+      [{ client_id: 'made-up\nid', client_secret: 'x' }, 'invalid_client', 'unknown'],
+      [creds(plain), 'unauthorized_client', plain.client_id],
+      [creds(other), 'token_of_another_client', other.client_id],
+      [{ ...creds(client), scope: 'admin' }, 'invalid_scope', client_id],
+      [{ ...creds(client), resource: 'https://other.example' }, 'invalid_target', client_id],
+      [{ ...creds(client), refresh_token: 'nope' }, 'unknown_token', client_id],
+      [{ ...creds(client), refresh_token: '' }, 'invalid_request', client_id],
+    ];
+    for (const [fields, reason, id] of cases) {
+      logs = [];
+      expect((await refresh(token, fields)).status).toBeGreaterThanOrEqual(400);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain(`refused: ${reason} (client=${id})`);
+      expectNoLeak(token);
+    }
+    advance(REFRESH_TOKEN_TTL_MS + 1);
+    logs = [];
+    await refused(refresh(token, creds(client)), 400, 'invalid_grant');
+    expect(logged('refused: expired_token', client_id)).toBe(true);
+  });
+});
+
+describe('other boundary cases', () => {
+  test('a resource sent on a grant issued without one is refused', async () => {
+    const client = register();
+    const tokens = await ok(login(client, 'read', null));
+    await refused(refresh(tokens.refresh_token, { ...creds(client), resource: RESOURCE }), 400, 'invalid_target');
+    await ok(refresh(tokens.refresh_token, creds(client)));
+  });
+
+  test('revoking an already rotated refresh token ends the family', async () => {
+    const client = register();
+    const first = await ok(login(client));
+    const second = await ok(refresh(first.refresh_token, creds(client)));
+    expect((await post('/revoke', { ...creds(client), token: first.refresh_token })).status).toBe(200);
+    expect(works(second.access_token)).toBe(false);
+    await refused(refresh(second.refresh_token, creds(client)), 400, 'invalid_grant');
+  });
+
+  test('a numeric code_verifier or redirect_uri is 400', async () => {
+    const good = { grant_type: 'authorization_code', code: 'c', client_id: 'i', code_verifier: 'v', redirect_uri: 'r' };
+    for (const key of ['code_verifier', 'redirect_uri']) {
+      await refused(postJson({ ...good, [key]: 1 }), 400, 'invalid_request: missing required parameters');
+    }
+  });
+
+  test('/revoke with a non-string JSON value is 400 and revokes nothing', async () => {
+    const client = register();
+    const tokens = await ok(login(client));
+    const good = { ...creds(client), token: tokens.access_token };
+    for (const key of ['client_id', 'client_secret', 'token']) {
+      for (const value of [1, null, ['x']]) {
+        await refused(postJson({ ...good, [key]: value }, '/revoke'), 400, 'invalid_request');
+      }
+    }
+    await refused(postJson(null, '/revoke'), 401, 'invalid_client');
+    expect(works(tokens.access_token)).toBe(true);
+    expect((await postJson(good, '/revoke')).status).toBe(200);
+    expect(works(tokens.access_token)).toBe(false);
   });
 });

@@ -26,6 +26,10 @@ export interface OAuthRefreshTokenData {
   used_at?: number;
   /** Key (sha256 hex) of the refresh token that replaced this one. */
   successor?: string;
+  /** Key (sha256 hex) of the access token issued together with this one. Absent in older records. */
+  access_key?: string;
+  /** When the family was created. Absent = counted from this token's own issue. */
+  family_created_at?: number;
 }
 
 export interface OAuthState {
