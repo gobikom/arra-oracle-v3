@@ -3,8 +3,9 @@
  *
  * Writes ~/.task-state/<project>/handoff-mcp.md after a handoff is saved, for
  * hooks that can only read files. Strict rules: never throws, never creates
- * directories, never follows symlinks. A skip or failure does not change the
- * outcome of the handoff, which is already committed.
+ * directories, never follows a symlink below ~/.task-state. That folder itself
+ * may be a symlink and is followed on purpose. A skip or failure does not change
+ * the outcome of the handoff, which is already committed.
  */
 
 import fs from 'fs';
@@ -12,6 +13,7 @@ import os from 'os';
 import path from 'path';
 
 const MARKER_PROJECT_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const MARKER_NAME_RULE = 'names of lowercase letters, digits and hyphens, not starting with a hyphen, max 64 characters';
 export const MARKER_FILE = 'handoff-mcp.md';
 export const MARKER_MAX_BYTES = 64 * 1024;
 const TRUNCATED_SUFFIX = '\n…[truncated]\n';
@@ -25,17 +27,22 @@ function capBytes(body: string): Buffer {
   return Buffer.concat([encoded.subarray(0, end), Buffer.from(TRUNCATED_SUFFIX)]);
 }
 
-/** lstat that reports a missing path as null instead of throwing. */
+/** lstat that reports a path that cannot exist as null instead of throwing. */
 function lstatOrNull(p: string): fs.Stats | null {
   try {
     return fs.lstatSync(p);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if (['ENOENT', 'ENAMETOOLONG'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
     throw error;
   }
 }
 
-/** Returns null on success or silent skip, or a one-line warning. */
+function skip(reason: string): string {
+  console.error(`[MCP:SESSION] marker skipped: ${reason}`);
+  return `⚠️ handoff marker skipped: ${reason}`;
+}
+
+/** Returns null on success or when the project has no directory, else a one-line warning. */
 export function writeHandoffMarker(
   project: string,
   context: string,
@@ -44,20 +51,21 @@ export function writeHandoffMarker(
 ): string | null {
   let tmpPath: string | null = null;
   try {
-    if (!MARKER_PROJECT_RE.test(project)) return null;
-
     const root = path.join(process.env.HOME || os.homedir(), '.task-state');
     const dir = path.join(root, project);
-    if (!lstatOrNull(dir)?.isDirectory()) return null; // missing or a symlink
-    // A symlinked parent must not move the write elsewhere.
-    if (fs.realpathSync(dir) !== path.join(fs.realpathSync(root), project)) return null;
+    if (!dir.startsWith(root + path.sep)) return null; // no project, or a path outside the root
+    const dirStat = lstatOrNull(dir);
+    if (!dirStat) return null; // this project does not use markers
+    if (!MARKER_PROJECT_RE.test(project)) return skip(`only written for ${MARKER_NAME_RULE}`);
+    if (!dirStat.isDirectory()) return skip(`${dir} is a symlink or not a directory`);
+    // The root may be a symlink; the project directory must sit directly in it.
+    if (fs.realpathSync(dir) !== path.join(fs.realpathSync(root), project)) {
+      return skip(`${dir} resolves to another location`);
+    }
 
     const target = path.join(dir, MARKER_FILE);
     const existing = lstatOrNull(target);
-    if (existing && !existing.isFile()) {
-      console.error(`[MCP:SESSION] marker skipped, not a regular file: ${target}`);
-      return `⚠️ handoff marker skipped: ${target} is not a regular file`;
-    }
+    if (existing && !existing.isFile()) return skip(`${target} is not a regular file`);
 
     const writtenAt = new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00');
     const header =

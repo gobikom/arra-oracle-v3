@@ -137,6 +137,14 @@ bun run server       # HTTP API + MCP on :47778
 | `arra_trace_chain` | View full linked trace chain |
 | `arra_______IMPORTANT` | Workflow guide (auto-injected) |
 
+`session_resume` returns the handoff with the latest creation time; equal times are settled by save order.
+`session_handoff` limits, checked before the threat scan: `context` 100,000 characters, `project` 200,
+50 claims, 2,000 characters per claim field.
+
+If `~/.task-state/<project>/` exists, `session_handoff` also refreshes `handoff-mcp.md` in it. The project
+name must be lowercase letters, digits and hyphens, not start with a hyphen, and have at most 64 characters;
+otherwise the reply carries a warning. `~/.task-state` itself may be a symlink; symlinks below it are refused.
+
 ## Vault CLI
 
 Global CLI for managing the Oracle knowledge vault:

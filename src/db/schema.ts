@@ -298,14 +298,15 @@ export const threatScanLog = sqliteTable('threat_scan_log', {
 // ============================================================================
 
 export const sessionHandoffs = sqliteTable('session_handoffs', {
-  seq: integer('seq').primaryKey({ autoIncrement: true }), // save order
+  seq: integer('seq').primaryKey({ autoIncrement: true }), // insert order, settles equal created_at
   id: text('id').notNull().unique(),
   project: text('project').notNull().default(''),
   handoffType: text('handoff_type').notNull(),
   context: text('context').notNull(),
   verifyClaims: text('verify_claims'),                      // JSON array
-  createdAt: integer('created_at').notNull(),               // unix ms
+  createdAt: integer('created_at').notNull(),               // unix ms, never below the project's latest
   source: text('source').notNull(),
 }, (table) => [
+  // seq is the rowid, so this index also serves ORDER BY created_at DESC, seq DESC.
   index('idx_session_project_created').on(table.project, table.createdAt),
 ]);

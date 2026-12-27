@@ -6,7 +6,7 @@ import { desc } from 'drizzle-orm';
 import { REPO_ROOT, PLUGINS_DIR } from '../config.ts';
 import { db, sqlite, searchLog } from '../db/index.ts';
 import { handleGraph } from '../server/handlers.ts';
-import { handleRead } from '../tools/read.ts';
+import { handleRead, holdsSessionText } from '../tools/read.ts';
 import { handleContext } from '../server/context.ts';
 import { getVaultPsiRoot } from '../vault/handler.ts';
 import type { ToolContext } from '../tools/types.ts';
@@ -70,6 +70,8 @@ export function registerFileRoutes(app: Hono) {
       if (!realPath.startsWith(realGhqRoot) && !realPath.startsWith(realRepoRoot)) {
         return c.json({ error: 'Invalid path: outside allowed bounds' }, 400);
       }
+      const refused = () => c.json({ error: 'File refused: holds session handoff data' }, 403);
+      if (holdsSessionText(realPath)) return refused();
 
       if (fs.existsSync(fullPath)) {
         const content = fs.readFileSync(fullPath, 'utf-8');
@@ -82,6 +84,7 @@ export function registerFileRoutes(app: Hono) {
         const realVaultPath = path.resolve(vaultFullPath);
         const realVaultRoot = fs.realpathSync(vault.path);
         if (realVaultPath.startsWith(realVaultRoot) && fs.existsSync(vaultFullPath)) {
+          if (holdsSessionText(fs.realpathSync(vaultFullPath))) return refused();
           const content = fs.readFileSync(vaultFullPath, 'utf-8');
           return c.text(content);
         }

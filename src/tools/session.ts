@@ -2,20 +2,25 @@
  * Session handoff storage and tools.
  *
  * session_handoff saves one row to session_handoffs; session_resume returns the
- * newest row of a project. The text is deliberately kept out of
- * oracle_documents, the FTS index, the vector store and every indexed folder.
+ * newest row of a project: latest created_at, then latest seq. The text is
+ * deliberately kept out of oracle_documents, the FTS index, the vector store
+ * and every indexed folder.
  */
 
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { sessionHandoffs } from '../db/schema.ts';
 import { scanContent, logThreatBlock, sanitizeOutput } from '../security/threat-scanner.ts';
-import { writeHandoffMarker } from './session-marker.ts';
+import { MARKER_NAME_RULE, writeHandoffMarker } from './session-marker.ts';
 import type { ToolContext, ToolResponse, SessionHandoffInput, SessionResumeInput, VerifyClaim } from './types.ts';
 
 const HANDOFF_TYPES = ['checkpoint', 'end', 'start'];
 const CLAIM_TYPES = ['threshold', 'github_issue', 'service_state', 'git_age', 'file_exists'];
 const CLAIM_KEYS = ['id', 'claim', 'type', 'command', 'expected'] as const;
-const MAX_PROJECT_NAME_LENGTH = 200;
+export const MAX_PROJECT_NAME_LENGTH = 200;
+// Checked before the threat scan, so its cost is bounded. Lengths are UTF-16 units.
+export const MAX_CONTEXT_LENGTH = 100_000;
+export const MAX_CLAIM_FIELD_LENGTH = 2_000;
+export const MAX_CLAIMS = 50;
 
 export const sessionHandoffToolDef = {
   name: 'session_handoff',
@@ -25,11 +30,11 @@ export const sessionHandoffToolDef = {
     properties: {
       context: {
         type: 'string',
-        description: 'What was done, decisions made, what is pending and what to do next.'
+        description: `What was done, decisions made, what is pending and what to do next. Max ${MAX_CONTEXT_LENGTH} characters.`
       },
       project: {
         type: 'string',
-        description: 'Project tag, matched exactly on resume. Omit for global context.'
+        description: `Project tag, matched exactly on resume, max ${MAX_PROJECT_NAME_LENGTH} characters. Omit for global context. The local marker file is only written for ${MARKER_NAME_RULE}.`
       },
       handoff_type: {
         type: 'string',
@@ -38,7 +43,7 @@ export const sessionHandoffToolDef = {
       },
       verify_claims: {
         type: 'array',
-        description: 'Claims returned by session_resume for the client to verify.',
+        description: `Claims returned by session_resume for the client to verify. Max ${MAX_CLAIMS} claims, ${MAX_CLAIM_FIELD_LENGTH} characters per field.`,
         items: {
           type: 'object',
           properties: {
@@ -87,6 +92,7 @@ function projectError(project: unknown): string | null {
 /** Keeps only known string fields; returns an error message for a bad claim. */
 function parseClaims(input: unknown): VerifyClaim[] | string {
   if (!Array.isArray(input)) return 'verify_claims must be a list';
+  if (input.length > MAX_CLAIMS) return `Too many verify_claims (${input.length}). Maximum: ${MAX_CLAIMS}`;
   const claims: VerifyClaim[] = [];
   for (const [i, item] of input.entries()) {
     const claim: Record<string, string> = {};
@@ -94,6 +100,9 @@ function parseClaims(input: unknown): VerifyClaim[] | string {
       const value = item?.[key];
       if (key === 'staleness' && (value === undefined || value === null)) continue;
       if (typeof value !== 'string') return `verify_claims item ${i + 1}: "${key}" must be a string`;
+      if (value.length > MAX_CLAIM_FIELD_LENGTH) {
+        return `verify_claims item ${i + 1}: "${key}" too long (${value.length} chars). Maximum: ${MAX_CLAIM_FIELD_LENGTH}`;
+      }
       claim[key] = value;
     }
     if (!CLAIM_TYPES.includes(claim.type)) {
@@ -104,12 +113,22 @@ function parseClaims(input: unknown): VerifyClaim[] | string {
   return claims;
 }
 
-export async function handleSessionHandoff(ctx: ToolContext, input: SessionHandoffInput): Promise<ToolResponse> {
-  const { context, project: rawProject, handoff_type: rawType, verify_claims: rawClaims } = input;
+/** Threats in the text as stored, or as it reads once resume has sanitized it. */
+function findThreats(text: string) {
+  const { threats, sanitized } = scanContent(text, 'session_handoff');
+  if (threats.length || sanitized === text) return threats;
+  return scanContent(sanitized, 'session_handoff').threats;
+}
+
+export async function handleSessionHandoff(ctx: ToolContext, input?: Partial<SessionHandoffInput>): Promise<ToolResponse> {
+  const { context, project: rawProject, handoff_type: rawType, verify_claims: rawClaims } = input ?? {};
   const project = rawProject ?? '';
   const handoffType = rawType ?? 'checkpoint';
 
   if (typeof context !== 'string' || !context.trim()) return fail('Text cannot be empty');
+  if (context.length > MAX_CONTEXT_LENGTH) {
+    return fail(`Text too long (${context.length} chars). Maximum: ${MAX_CONTEXT_LENGTH}`);
+  }
   const invalidProject = projectError(project);
   if (invalidProject) return fail(invalidProject);
   if (!HANDOFF_TYPES.includes(handoffType)) {
@@ -120,11 +139,13 @@ export async function handleSessionHandoff(ctx: ToolContext, input: SessionHando
 
   // Claims come back from resume too, so they are scanned like the context.
   for (const text of [context, project, ...claims.flatMap(c => Object.values(c))]) {
-    const scan = scanContent(text, 'session_handoff');
-    if (scan.safe) continue;
+    const threats = findThreats(text);
+    if (!threats.length) continue;
+    const names = threats.map(t => t.name).join(', ');
     // The audit log lives under the repo's ψ/ folder: never pass it handoff text.
-    logThreatBlock('[session handoff text withheld]', scan.threats, 'session_handoff');
-    return fail(`Content blocked: ${scan.threats.map(t => t.name).join(', ')}`);
+    logThreatBlock('[session handoff text withheld]', threats, 'session_handoff');
+    console.error(`[MCP:SESSION] save blocked: ${names}`);
+    return fail(`Content blocked: ${names}`);
   }
 
   const id = crypto.randomUUID();
@@ -134,7 +155,9 @@ export async function handleSessionHandoff(ctx: ToolContext, input: SessionHando
     handoffType,
     context,
     verifyClaims: claims.length ? JSON.stringify(claims) : null,
-    createdAt: Date.now(),
+    // Never older than the project's latest row, so a clock that goes backwards
+    // cannot hide this save. One statement, so it is atomic across processes.
+    createdAt: sql`max(${Date.now()}, coalesce((SELECT max(created_at) FROM session_handoffs WHERE project = ${project}), 0))`,
     source: 'mcp_session_handoff',
   }).run();
   console.error(`[MCP:SESSION] saved id=${id} project=${project} type=${handoffType}`);
@@ -153,9 +176,19 @@ function localTimestamp(ms: number): string {
 const yamlString = (value: string) =>
   sanitizeOutput(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\n\r]/g, ' ');
 
+/** Null when the stored value is corrupt. */
+function readStoredClaims(stored: string): VerifyClaim[] | null {
+  try {
+    const claims = parseClaims(JSON.parse(stored));
+    return typeof claims === 'string' ? null : claims;
+  } catch {
+    return null; // the caller logs it; the parser message can quote the text
+  }
+}
+
 // MCP clients may omit `arguments` for a call with no parameters.
-export async function handleSessionResume(ctx: ToolContext, input: SessionResumeInput = {}): Promise<ToolResponse> {
-  const project = input.project ?? '';
+export async function handleSessionResume(ctx: ToolContext, input?: SessionResumeInput): Promise<ToolResponse> {
+  const project = input?.project ?? '';
   const invalidProject = projectError(project);
   if (invalidProject) return fail(invalidProject);
 
@@ -163,7 +196,7 @@ export async function handleSessionResume(ctx: ToolContext, input: SessionResume
     .select()
     .from(sessionHandoffs)
     .where(project ? eq(sessionHandoffs.project, project) : undefined)
-    .orderBy(desc(sessionHandoffs.seq))
+    .orderBy(desc(sessionHandoffs.createdAt), desc(sessionHandoffs.seq))
     .limit(1)
     .get();
 
@@ -173,13 +206,16 @@ export async function handleSessionResume(ctx: ToolContext, input: SessionResume
 
   const meta = [
     localTimestamp(row.createdAt),
-    row.project && `project: ${row.project}`,
+    row.project && `project: ${sanitizeOutput(row.project)}`,
     `type: ${row.handoffType}`,
   ].filter(Boolean).join(', ');
   let text = `Session Context:\n- [session] ${sanitizeOutput(row.context)} (${meta})\n  ID: ${row.id}`;
 
-  const claims: VerifyClaim[] = row.verifyClaims ? JSON.parse(row.verifyClaims) : [];
-  if (claims.length) {
+  const claims = row.verifyClaims ? readStoredClaims(row.verifyClaims) : [];
+  if (!claims) {
+    console.error(`[MCP:SESSION] unreadable verify_claims in id=${row.id}`);
+    text += '\n\n⚠️ verify_claims of this handoff are unreadable';
+  } else if (claims.length) {
     const lines = claims.flatMap(claim => [
       `  - id: "${yamlString(claim.id)}"`,
       `    claim: "${yamlString(claim.claim)}"`,
