@@ -138,6 +138,37 @@ describe('import', () => {
     expect(stored()).toEqual([]);
   });
 
+  it('I1: a native claim with a lone surrogate round-trips through export', async () => {
+    await handleSessionHandoff(ctx, {
+      context: 'native body', project: 'alpha', verify_claims: [{ ...claim, expected: 'cut \ud800 here' } as never],
+    });
+    const out = path.join(tmp, 'out.jsonl');
+    await exportSessions(database.db, out);
+    const { rows } = parseExport(fs.readFileSync(out, 'utf-8'));
+    expect(checkSessions(database.db, rows).problems).toEqual([]);
+    expect(importSessions(database.db, rows)).toEqual({ added: 0, present: 1, conflicts: [] });
+
+    database.sqlite.exec(`UPDATE session_handoffs SET verify_claims = '{unreadable'`);
+    expect(checkSessions(database.db, rows).problems).toEqual([`${rows[0].id}: differs`]);
+    expect(importSessions(database.db, rows).conflicts).toEqual([rows[0].id]);
+  });
+
+  it('I3: a row more than 5 minutes in the future is refused', () => {
+    const now = Date.UTC(2020, 0, 1);
+    const at = (ms: number) => line({ timestamp: new Date(now + ms).toISOString() });
+    const result = parseExport(jsonl(at(300_000), at(300_001)), now);
+    expect(result.rows.map(r => r.createdAt)).toEqual([now + 300_000]);
+    expect(result.errors).toEqual([expect.stringContaining('timestamp: is in the future')]);
+    expect(parseExport(jsonl(line({ timestamp: '9999-01-01T00:00:00Z' }))).errors).toHaveLength(1);
+  });
+
+  it('I3: a fraction of up to 9 digits is accepted, a longer one refused', () => {
+    const at = (digits: string) => line({ timestamp: `2020-01-01T00:00:00.${digits}Z` });
+    const result = parseExport(jsonl(at('123456789'), at('1234567890')));
+    expect(result.rows.map(r => r.subMs)).toEqual(['456789']);
+    expect(result.errors).toHaveLength(1);
+  });
+
   it('I4: bad lines name the line and field, show no content, and good rows still load', () => {
     const secret = 'do-not-print-this';
     const result = load(
@@ -277,6 +308,18 @@ describe('export', () => {
     expect(fs.existsSync(out)).toBe(false);
   });
 
+  it('I10: stored claims of the wrong shape fail the export and name the row', async () => {
+    const one = line();
+    load(one);
+    const out = path.join(tmp, 'out.jsonl');
+    for (const stored of ['{"do-not-print-this":1}', '[{"id":"do-not-print-this"}]', 'null']) {
+      database.sqlite.query('UPDATE session_handoffs SET verify_claims = ?').run(stored);
+      const error = await exportSessions(database.db, out).then(() => null, (e: Error) => e);
+      expect(error?.message).toBe(`invalid verify_claims in id=${one.id}`);
+      expect(fs.existsSync(out)).toBe(false);
+    }
+  });
+
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     it(`I10: ${signal} during export leaves no file behind`, () => {
       load(line());
@@ -303,7 +346,7 @@ describe('command line', () => {
 
   it('I1/I9/I10: import, re-run, check and export exit 0 and print no handoff text', () => {
     const input = file(jsonl(line(), line({ category: 'general' })));
-    expect(cli(input)).toMatchObject({ code: 0 });
+    expect(cli(input, '--create-db')).toMatchObject({ code: 0 });
     const again = cli(input);
     expect(again.code).toBe(0);
     expect(again.out).toContain('added 0');
@@ -320,7 +363,7 @@ describe('command line', () => {
 
   it('I4/I8: a bad line or a conflict exits 1', () => {
     const one = line();
-    expect(cli(file(jsonl(one, 'not json'))).code).toBe(1);
+    expect(cli(file(jsonl(one, 'not json')), '--create-db').code).toBe(1);
     const conflict = cli(file(jsonl({ ...one, text: 'other body' })));
     expect(conflict.code).toBe(1);
     expect(conflict.out).toContain(`conflict: ${one.id}`);
@@ -328,15 +371,17 @@ describe('command line', () => {
   });
 
   it('I4: a database failure rolls back the batch and prints no handoff text', () => {
-    expect(cli(file(jsonl(line()))).code).toBe(0);
+    expect(cli(file(jsonl(line())), '--create-db').code).toBe(0);
     const db = createDatabase(path.join(tmp, 'data', 'oracle.db'));
     db.sqlite.exec(`CREATE TRIGGER stop BEFORE INSERT ON session_handoffs WHEN NEW.project = 'beta'
       BEGIN SELECT RAISE(ABORT, 'stopped'); END`);
-    const result = cli(file(jsonl(line(), line({ project: 'beta' }))));
+    const failing = line({ project: 'beta' });
+    const result = cli(file(jsonl(line(), failing)));
     const rows = db.sqlite.query('SELECT count(*) AS n FROM session_handoffs').get();
     db.sqlite.close();
     expect(result.code).toBe(1);
-    expect(result.out).toContain('failed: ');
+    expect(result.out).toContain('failed: import: SQLITE_CONSTRAINT');
+    expect(result.out).toContain(`row ${failing.id}; nothing was imported`);
     expect(result.out).not.toContain(body);
     expect(rows).toEqual({ n: 1 });
   });
@@ -365,10 +410,80 @@ describe('command line', () => {
     expect(fs.existsSync(path.join(tmp, 'data', 'oracle.db'))).toBe(false);
   });
 
+  it('import refuses a missing database unless --create-db, and prints its path', () => {
+    const input = file(jsonl(line()));
+    const dbPath = path.join(tmp, 'data', 'oracle.db');
+    const refused = cli(input);
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain(`database: ${dbPath}`);
+    expect(refused.out).toContain('database not found');
+    expect(refused.out).toContain('--create-db');
+    expect(refused.out).not.toContain('added');
+    expect(fs.existsSync(dbPath)).toBe(false);
+    const created = cli(input, '--create-db');
+    expect(created.code).toBe(0);
+    expect(created.out).toContain(`database: ${dbPath}`);
+    expect(fs.existsSync(dbPath)).toBe(true);
+  });
+
+  it('--create-db makes the folder of a database path that has none', () => {
+    const dbPath = path.join(tmp, 'new', 'dir', 'oracle.db');
+    const child = Bun.spawnSync([process.execPath, SCRIPT, file(jsonl(line())), '--create-db'],
+      { cwd: tmp, env: { ...childEnv(), ORACLE_DB_PATH: dbPath } });
+    expect(child.exitCode).toBe(0);
+    expect(fs.existsSync(dbPath)).toBe(true);
+  });
+
+  it('a failure names its step, code and path', () => {
+    const missing = path.join(tmp, 'absent.jsonl');
+    expect(cli(missing).out).toContain(`failed: read file: ENOENT ${JSON.stringify(missing)}`);
+
+    expect(cli(tmp).out).toContain(`failed: read file: EISDIR ${JSON.stringify(tmp)}`);
+
+    const input = file(jsonl(line()));
+    expect(cli(input, '--create-db').code).toBe(0);
+    const out = file('keep me', 'out.jsonl');
+    expect(cli('--export', out).out).toContain(`failed: export: EEXIST ${JSON.stringify(out)}`);
+
+    const db = createDatabase(path.join(tmp, 'data', 'oracle.db'));
+    db.sqlite.exec('DROP TABLE session_handoffs');
+    db.sqlite.close();
+    expect(cli(input, '--check').out).toContain('failed: check: SQLITE_ERROR');
+
+    fs.writeFileSync(path.join(tmp, 'data', 'oracle.db'), 'not a database '.repeat(100));
+    for (const suffix of ['-wal', '-shm']) fs.rmSync(path.join(tmp, 'data', `oracle.db${suffix}`), { force: true });
+    expect(cli(input).out).toContain('failed: open database: SQLITE_NOTADB');
+  });
+
+  it('invalid UTF-8 refuses that line only', () => {
+    const bad = path.join(tmp, 'bad.jsonl');
+    const [head, tail] = JSON.stringify(line({ text: 'cut # here' })).split('#');
+    fs.writeFileSync(bad, Buffer.concat([
+      Buffer.from('\uFEFF' + jsonl(line()) + head), Buffer.from([0xff]), Buffer.from(tail + '\n'),
+    ]));
+    const result = cli(bad, '--dry-run');
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('line 2: not valid UTF-8');
+    expect(result.out).toContain('valid 1, refused 1');
+    expect(result.out).not.toContain('here');
+  });
+
+  it('a BOM after the first line is still refused', () => {
+    const result = cli(file(jsonl(line()) + '\uFEFF' + jsonl(line())), '--dry-run');
+    expect(result.out).toContain('line 2: not valid JSON');
+  });
+
+  it('--check with every row refused says no check was run', () => {
+    const result = cli(file(jsonl(line({ timestamp: 'no' }))), '--check');
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('no check was run');
+  });
+
   it('wrong usage exits 2', () => {
     const input = file(jsonl(line()));
     for (const args of [[], ['--nope', input], [input, '--check', '--dry-run'], [input, input],
-      ['--export'], ['--export', 'out', input], ['--export', '--check'], ['--dry-run']]) {
+      ['--export'], ['--export', 'out', input], ['--export', '--check'], ['--dry-run'],
+      [input, '--check', '--create-db'], [input, '--dry-run', '--create-db'], ['--export', 'out', '--create-db']]) {
       expect(cli(...args).code).toBe(2);
     }
     expect(fs.existsSync(path.join(tmp, 'data'))).toBe(false);

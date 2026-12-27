@@ -149,7 +149,8 @@ otherwise the reply carries a warning. `~/.task-state` itself may be a symlink; 
 
 ```bash
 bun src/scripts/import-sessions.ts <file.jsonl> --dry-run   # validate and count; opens no database
-bun src/scripts/import-sessions.ts <file.jsonl>             # import
+bun src/scripts/import-sessions.ts <file.jsonl>             # import into an existing database
+bun src/scripts/import-sessions.ts <file.jsonl> --create-db # import, creating the database if missing
 bun src/scripts/import-sessions.ts <file.jsonl> --check     # compare file and database
 bun src/scripts/import-sessions.ts --export <out.jsonl>     # new file, mode 0600, never overwritten
 ```
@@ -158,10 +159,14 @@ One JSON object per line: `id` (UUID), `category`, `project`, `handoff_type`, `t
 (list or null), `timestamp` (ISO 8601 with an offset) and `source` (string or null). Only `category`
 `session` is imported. Rows keep their original time and pass the same limits and threat scan as
 `session_handoff`. Re-running adds nothing; a stored row is never changed. An imported `source` is
-stored as `import:<source>`. `--check` and `--export` need an existing database; they change no handoff
-row, but opening it applies pending migrations as the server does. The database is the server's
-(`ORACLE_DB_PATH` or `ORACLE_DATA_DIR`). Exit code: 0 ok, 1 a row was refused, missing, different or
-in conflict, or there were no session rows, 2 wrong usage.
+stored as `import:<source>`. A timestamp more than 5 minutes in the future, or with more than 9
+fraction digits, is refused, as is a line that is not valid UTF-8. Rows of the same millisecond are
+ordered by their further digits only within one import run.
+
+The database is the server's (`ORACLE_DB_PATH` or `ORACLE_DATA_DIR`) and its path is printed. It must
+exist: only an import with `--create-db` creates it. `--check` and `--export` change no handoff row,
+but opening the database applies pending migrations as the server does. Exit code: 0 ok, 1 a failure,
+a row refused, missing, different or in conflict, or no session rows, 2 wrong usage.
 
 ## Vault CLI
 
