@@ -22,7 +22,7 @@ Structured knowledge pages synthesized from Oracle entries. Each page compiles a
 | [auto-ops](projects/auto-ops.md) | 25 | 2026-09-01 | Server watchdog — health checks, auto-restart, Telegram alerts |
 | [oracle-v3](projects/oracle-v3.md) | 20 | 2026-08-07 | Semantic memory — hybrid FTS5+vector search, MCP tools |
 | [agent-psak](projects/agent-psak.md) | 15 | 2026-08-30 | PSak home repo — identity, conductor protocol, memory scoping |
-| [soul-skills](projects/soul-skills.md) | 14 | 2026-08-16 | Unified skill distribution — `soul` CLI, 18+ platforms, 29 skills |
+| [soul-skills](projects/soul-skills.md) | 14 | 2026-12-27 | Unified skill distribution — `soul` CLI, 18+ platforms, 29 skills |
 | [sniper-s50](projects/sniper-s50.md) | 9 | 2026-08-30 | TFEX S50 day trade bot — backtesting + options via Settrade API |
 | [btc-trend-hunter](projects/btc-trend-hunter.md) | 4 | 2026-08-01 | BTC Futures scalping bot — Order Book Imbalance + TA (archived) |
 

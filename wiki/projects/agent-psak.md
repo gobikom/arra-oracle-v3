@@ -10,19 +10,7 @@ project: github.com/gobikom/agent-psak
 tags: [wiki, agent-psak, identity, oracle-family]
 ---
 
-
-
-
-
 # Agent PSak
-
-## Code Structure (auto — CK, refreshed 2026-08-01)
-
-- (no indexed symbols)
-
-## Entry Points (auto — CK)
-
-- (no exported functions/classes detected)
 
 ## Overview
 
