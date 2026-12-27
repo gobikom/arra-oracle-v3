@@ -282,7 +282,8 @@ When `MCP_OAUTH_PIN` is set, full OAuth 2.1 spec-compliant flow is activated:
 - S256 code challenge (SHA-256 PKCE)
 - Dynamic client registration (`/register`)
 - PIN-based authorization page (`/oauth/login`)
-- 30-day access tokens, no refresh tokens
+- 30-day access tokens
+- Rotating refresh tokens (90 days from the last rotation) for clients registered with the `refresh_token` grant; replaying a used token revokes its whole family
 - Atomic token persistence (temp file + `renameSync`)
 - `WWW-Authenticate` header on 401 for OAuth discovery by clients
 

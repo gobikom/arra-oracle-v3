@@ -19,6 +19,10 @@ import type { Hono } from 'hono';
 import { MCP_EXTERNAL_URL } from '../config.ts';
 import { getOAuthProvider, RedirectUriValidationError } from './provider.ts';
 
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string';
+}
+
 export function registerOAuthRoutes(app: Hono): void {
   // ─── Discovery metadata ────────────────────────────────────────────────
 
@@ -30,7 +34,7 @@ export function registerOAuthRoutes(app: Hono): void {
       registration_endpoint: `${MCP_EXTERNAL_URL}/register`,
       revocation_endpoint: `${MCP_EXTERNAL_URL}/revoke`,
       response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_methods_supported: ['client_secret_post', 'none'],
       code_challenge_methods_supported: ['S256'],
       scopes_supported: ['read', 'write'],
@@ -139,7 +143,11 @@ export function registerOAuthRoutes(app: Hono): void {
   // ─── Token endpoint ───────────────────────────────────────────────────
 
   app.post('/token', async (c) => {
-    let params: Record<string, string>;
+    // Token responses must not be cached (RFC 6749 §5.1).
+    c.header('Cache-Control', 'no-store');
+
+    // JSON bodies can hold any type, so values stay `unknown` until checked.
+    let params: Record<string, unknown>;
 
     const contentType = c.req.header('Content-Type') || '';
     if (contentType.includes('application/x-www-form-urlencoded')) {
@@ -148,13 +156,37 @@ export function registerOAuthRoutes(app: Hono): void {
     } else {
       // Try JSON fallback
       try {
-        params = await c.req.json() as Record<string, string>;
+        // `?? {}`: a literal `null` body falls through to unsupported_grant_type.
+        params = (await c.req.json() ?? {}) as Record<string, unknown>;
       } catch {
         return c.json({ error: 'invalid_request: unsupported content type' }, 400);
       }
     }
 
     const grant_type = params.grant_type;
+    if (grant_type === 'refresh_token') {
+      const { refresh_token, client_id, client_secret, scope, resource } = params;
+      if (
+        typeof refresh_token !== 'string' || !refresh_token
+        || !isOptionalString(client_id) || !isOptionalString(client_secret)
+        || !isOptionalString(scope) || !isOptionalString(resource)
+      ) {
+        return c.json(
+          { error: 'invalid_request', error_description: 'missing or malformed parameters' },
+          400,
+        );
+      }
+      const refreshed = getOAuthProvider().exchangeRefreshToken(
+        c.req.header('Authorization') ?? '',
+        { refresh_token, client_id, client_secret, scope, resource },
+      );
+      if ('error' in refreshed) {
+        const { status, ...error } = refreshed;
+        if (status === 401) c.header('WWW-Authenticate', 'Basic realm="oauth"');
+        return c.json(error, status as 400 | 401 | 503);
+      }
+      return c.json(refreshed);
+    }
     if (grant_type !== 'authorization_code') {
       return c.json({ error: 'unsupported_grant_type' }, 400);
     }
@@ -164,7 +196,11 @@ export function registerOAuthRoutes(app: Hono): void {
     const code_verifier = params.code_verifier;
     const redirect_uri = params.redirect_uri;
 
-    if (!code || !client_id || !code_verifier || !redirect_uri) {
+    if (
+      typeof code !== 'string' || typeof client_id !== 'string'
+      || typeof code_verifier !== 'string' || typeof redirect_uri !== 'string'
+      || !code || !client_id || !code_verifier || !redirect_uri
+    ) {
       return c.json({ error: 'invalid_request: missing required parameters' }, 400);
     }
 

@@ -7,12 +7,17 @@
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import type { Subprocess } from 'bun';
 import { createHash, randomBytes } from 'crypto';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 const BASE_URL = 'http://localhost:47779'; // Use distinct port to avoid conflict with existing server
 const TEST_TOKEN = 'test-bearer-token';
 const TEST_PIN = '1234';
 
 let serverProcess: Subprocess | null = null;
+let tempHome: string;
+let tempDataDir: string;
 
 // ─── PKCE helpers ────────────────────────────────────────────────────────────
 
@@ -41,12 +46,18 @@ async function waitForServer(maxAttempts = 30): Promise<boolean> {
 
 describe('OAuth 2.1 Integration', () => {
   beforeAll(async () => {
+    // Never let the test server read or write the developer's own data.
+    tempHome = mkdtempSync(join(tmpdir(), 'oauth-int-home-'));
+    tempDataDir = mkdtempSync(join(tmpdir(), 'oauth-int-data-'));
     serverProcess = Bun.spawn(['bun', 'run', 'src/server.ts'], {
       cwd: import.meta.dir.replace('/src/integration', ''),
       stdout: 'pipe',
       stderr: 'pipe',
       env: {
         ...process.env,
+        HOME: tempHome,
+        ORACLE_DATA_DIR: tempDataDir,
+        ORACLE_API_TOKEN: randomBytes(16).toString('hex'),
         ORACLE_PORT: '47779',
         MCP_AUTH_TOKEN: TEST_TOKEN,
         MCP_OAUTH_PIN: TEST_PIN,
@@ -69,10 +80,12 @@ describe('OAuth 2.1 Integration', () => {
     }
   }, 30_000);
 
-  afterAll(() => {
+  afterAll(async () => {
     if (serverProcess) {
       serverProcess.kill();
+      await serverProcess.exited;
     }
+    for (const dir of [tempHome, tempDataDir]) rmSync(dir, { recursive: true, force: true });
   });
 
   // ─── Discovery metadata ──────────────────────────────────────────────────
@@ -152,6 +165,7 @@ describe('OAuth 2.1 Integration', () => {
     let clientSecret: string;
     const redirectUri = 'http://localhost:9999/callback';
     let oauthToken: string;
+    let refreshToken: string;
 
     test('Step 1: Register client', async () => {
       const res = await fetch(`${BASE_URL}/register`, {
@@ -163,7 +177,7 @@ describe('OAuth 2.1 Integration', () => {
         body: JSON.stringify({
           redirect_uris: [redirectUri],
           client_name: 'Flow Test Client',
-          grant_types: ['authorization_code'],
+          grant_types: ['authorization_code', 'refresh_token'],
           response_types: ['code'],
         }),
       });
@@ -291,6 +305,8 @@ describe('OAuth 2.1 Integration', () => {
       expect(typeof tokenData.access_token).toBe('string');
       expect(tokenData.token_type).toBe('bearer');
       oauthToken = tokenData.access_token as string;
+      expect(typeof tokenData.refresh_token).toBe('string');
+      refreshToken = tokenData.refresh_token as string;
 
       // Use token on /mcp (Streamable HTTP requires Accept header per MCP spec)
       const mcpRes = await fetch(`${BASE_URL}/mcp`, {
@@ -314,13 +330,47 @@ describe('OAuth 2.1 Integration', () => {
       expect(mcpRes.status).toBe(200);
     });
 
-    test('Step 6: POST /revoke invalidates token', async () => {
+    test('Step 6: refresh token yields a new access token that works on /mcp', async () => {
+      const res = await fetch(`${BASE_URL}/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString(),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      const data = await res.json() as Record<string, string>;
+      expect(data.access_token).not.toBe(oauthToken);
+      expect(data.refresh_token).not.toBe(refreshToken);
+      oauthToken = data.access_token;
+
+      const mcpRes = await fetch(`${BASE_URL}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json, text/event-stream',
+          'Authorization': `Bearer ${oauthToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      expect(mcpRes.status).toBe(200);
+    });
+
+    test('Step 7: POST /revoke invalidates token', async () => {
       if (!oauthToken) return; // Skip if previous test didn't run
 
       const revokeRes = await fetch(`${BASE_URL}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ token: oauthToken }).toString(),
+        body: new URLSearchParams({
+          token: oauthToken,
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString(),
       });
       expect(revokeRes.status).toBe(200);
 
