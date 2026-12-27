@@ -13,7 +13,7 @@ import { scanContent, logThreatBlock, sanitizeOutput } from '../security/threat-
 import { MARKER_NAME_RULE, writeHandoffMarker } from './session-marker.ts';
 import type { ToolContext, ToolResponse, SessionHandoffInput, SessionResumeInput, VerifyClaim } from './types.ts';
 
-const HANDOFF_TYPES = ['checkpoint', 'end', 'start'];
+export const HANDOFF_TYPES = ['checkpoint', 'end', 'start'];
 const CLAIM_TYPES = ['threshold', 'github_issue', 'service_state', 'git_age', 'file_exists'];
 const CLAIM_KEYS = ['id', 'claim', 'type', 'command', 'expected'] as const;
 export const MAX_PROJECT_NAME_LENGTH = 200;
@@ -21,6 +21,8 @@ export const MAX_PROJECT_NAME_LENGTH = 200;
 export const MAX_CONTEXT_LENGTH = 100_000;
 export const MAX_CLAIM_FIELD_LENGTH = 2_000;
 export const MAX_CLAIMS = 50;
+/** `source` of the rows this server saves itself. */
+export const NATIVE_SOURCE = 'mcp_session_handoff';
 
 export const sessionHandoffToolDef = {
   name: 'session_handoff',
@@ -79,8 +81,16 @@ export const sessionResumeToolDef = {
 const reply = (text: string): ToolResponse => ({ content: [{ type: 'text', text }] });
 const fail = (text: string): ToolResponse => ({ ...reply(`❌ ${text}`), isError: true });
 
+export function contextError(context: unknown): string | null {
+  if (typeof context !== 'string' || !context.trim()) return 'Text cannot be empty';
+  if (context.length > MAX_CONTEXT_LENGTH) {
+    return `Text too long (${context.length} chars). Maximum: ${MAX_CONTEXT_LENGTH}`;
+  }
+  return null;
+}
+
 /** Exact tag, no normalisation. Empty means no project. */
-function projectError(project: unknown): string | null {
+export function projectError(project: unknown): string | null {
   if (typeof project !== 'string') return 'Project name must be a string';
   if (project.length > MAX_PROJECT_NAME_LENGTH) {
     return `Project name too long (${project.length} chars). Maximum: ${MAX_PROJECT_NAME_LENGTH}`;
@@ -90,7 +100,7 @@ function projectError(project: unknown): string | null {
 }
 
 /** Keeps only known string fields; returns an error message for a bad claim. */
-function parseClaims(input: unknown): VerifyClaim[] | string {
+export function parseClaims(input: unknown): VerifyClaim[] | string {
   if (!Array.isArray(input)) return 'verify_claims must be a list';
   if (input.length > MAX_CLAIMS) return `Too many verify_claims (${input.length}). Maximum: ${MAX_CLAIMS}`;
   const claims: VerifyClaim[] = [];
@@ -114,7 +124,7 @@ function parseClaims(input: unknown): VerifyClaim[] | string {
 }
 
 /** Threats in the text as stored, or as it reads once resume has sanitized it. */
-function findThreats(text: string) {
+export function findThreats(text: string) {
   const { threats, sanitized } = scanContent(text, 'session_handoff');
   if (threats.length || sanitized === text) return threats;
   return scanContent(sanitized, 'session_handoff').threats;
@@ -125,21 +135,18 @@ export async function handleSessionHandoff(ctx: ToolContext, input?: Partial<Ses
   const project = rawProject ?? '';
   const handoffType = rawType ?? 'checkpoint';
 
-  if (typeof context !== 'string' || !context.trim()) return fail('Text cannot be empty');
-  if (context.length > MAX_CONTEXT_LENGTH) {
-    return fail(`Text too long (${context.length} chars). Maximum: ${MAX_CONTEXT_LENGTH}`);
-  }
-  const invalidProject = projectError(project);
-  if (invalidProject) return fail(invalidProject);
+  const invalid = contextError(context) ?? projectError(project);
+  if (invalid) return fail(invalid);
   if (!HANDOFF_TYPES.includes(handoffType)) {
     return fail(`Invalid handoff_type. Must be one of: ${HANDOFF_TYPES.join(', ')}`);
   }
+  const text = context as string; // checked by contextError
   const claims = parseClaims(rawClaims ?? []);
   if (typeof claims === 'string') return fail(claims);
 
   // Claims come back from resume too, so they are scanned like the context.
-  for (const text of [context, project, ...claims.flatMap(c => Object.values(c))]) {
-    const threats = findThreats(text);
+  for (const field of [text, project, ...claims.flatMap(c => Object.values(c))]) {
+    const threats = findThreats(field);
     if (!threats.length) continue;
     const names = threats.map(t => t.name).join(', ');
     // The audit log lives under the repo's ψ/ folder: never pass it handoff text.
@@ -153,17 +160,17 @@ export async function handleSessionHandoff(ctx: ToolContext, input?: Partial<Ses
     id,
     project,
     handoffType,
-    context,
+    context: text,
     verifyClaims: claims.length ? JSON.stringify(claims) : null,
     // Never older than the project's latest row, so a clock that goes backwards
     // cannot hide this save. One statement, so it is atomic across processes.
     createdAt: sql`max(${Date.now()}, coalesce((SELECT max(created_at) FROM session_handoffs WHERE project = ${project}), 0))`,
-    source: 'mcp_session_handoff',
+    source: NATIVE_SOURCE,
   }).run();
   console.error(`[MCP:SESSION] saved id=${id} project=${project} type=${handoffType}`);
 
   // Only after the insert has committed.
-  const warning = writeHandoffMarker(project, context, handoffType, id);
+  const warning = writeHandoffMarker(project, text, handoffType, id);
   return reply(`Session Handoff Saved:\n  ID: ${id}${warning ? `\n${warning}` : ''}`);
 }
 
