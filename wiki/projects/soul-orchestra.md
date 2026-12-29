@@ -2,8 +2,8 @@
 title: Soul Orchestra
 type: wiki
 status: active
-updated: 2026-12-05
-oracle_entries: 104
+updated: 2026-12-29
+oracle_entries: 106
 sources:
   - https://github.com/gobikom/soul-orchestra
 project: github.com/gobikom/soul-orchestra
@@ -97,8 +97,13 @@ The `infra-health-check` collector checks the trailing seven days of Chela promp
 
 SO #1829 disabled the cache recurrence shortcut pending trusted continuity evidence. The #1830 rollout's isolated 99% probe observed a partial share below the forced threshold with `CHECK_ERROR` and no measured verdict. The scheduled Dec 4 11:15 ICT snapshot recorded `recurrence_unverified` and omitted `consecutive_warnings`. At 11:15 the workflow ended with health exit 4 and logged adapter errors. At 15:15 the workflow completed, then at 19:15 health exit 4 recurred with cause unestablished. These statuses describe workflow execution. Per-report delivery tied to a run remains open under agent-devops#1499. [SO #1829](https://github.com/gobikom/soul-orchestra/pull/1829) · [SO #1830](https://github.com/gobikom/soul-orchestra/pull/1830) · [Rollout probe](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7400013422) · [11:15 snapshot](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7401041921) · [11:15 workflow failure](https://github.com/gobikom/soul-orchestra/issues/1820#issuecomment-7401050760) · [Later workflow runs](https://github.com/gobikom/agent-devops/issues/1499#issuecomment-7411346127)
 
+### Context usage for Chela agents (2026-12-29)
+
+**SHIPPED:** the context monitor reads the line Chela prints when a turn ends, so `context_usage` now shows a number for Chela agents. It is display only: the poll never starts the automatic context cycle for them, because that cycle types Claude Code commands. [SO #2096](https://github.com/gobikom/soul-orchestra/pull/2096), squash 352bc06c.
+
 ## Known Issues
 
+- **[OPEN 2026-12-29] A running respawn can be reported as dead:** `_respawn_ensure_live` in `scripts/agent-runner.sh` does not look at the process again if the pid file is written just after its last poll. It is the likely cause of the flaky `test_slow_start_is_waited_for_not_relaunched`. [SO #2098](https://github.com/gobikom/soul-orchestra/issues/2098)
 - **merger-queue-poll sync path (2026-12-03, [SO #1814](https://github.com/gobikom/soul-orchestra/pull/1814), squash 1588db2).** A dispatched head is skipped only when its repo is served, that repo's open-PR list was read completely, and the PR is absent. Repos outside the served set get no list call and their heads are read (`SYNC_OPEN_UNKNOWN reason=not-served`, `not_served_repos=` in SYNC_SUMMARY). Open: state-file integrity has no guard yet ([SO #1815](https://github.com/gobikom/soul-orchestra/issues/1815)); the squash subject saying "one state-file guard" is wrong.
 - **[RESOLVED 2026-11-20] Shallow checkout race in CI evidence tests.** Two workers fetched into the same Git common directory while checking the CLAUDE.md budget and unit table. SO #1702 serializes those fetches with one lock per common directory. The Git child holds the lock if its Python worker exits. All four first-attempt CI checks passed and eight focused tests passed on merge `5c761318`. [SO #1700](https://github.com/gobikom/soul-orchestra/issues/1700) · [Fix and review](https://github.com/gobikom/soul-orchestra/pull/1702)
 - **Pool status projection merged 2026-11-20.** The task detail endpoint accepts `status_only=true` and returns the task ID and status without the stored instruction or result. The existing session-token check applies when dashboard authentication is configured. The default response is unchanged. The squash commit `1ef042ee` passed 13 isolated delegation tests. The integration test tracked a task with a 50,000-character Thai instruction and a 32,000-character result. Live verification depends on rolling out the dashboard and provisioning the client's credential. [SO #1701](https://github.com/gobikom/soul-orchestra/pull/1701) · [Client draft](https://github.com/gobikom/soul-skills/pull/333)
