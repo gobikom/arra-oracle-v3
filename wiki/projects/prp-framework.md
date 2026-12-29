@@ -2,7 +2,7 @@
 title: PRP Framework
 type: wiki
 status: active
-updated: 2026-12-27
+updated: 2026-12-29
 oracle_entries: 32
 sources:
   - https://github.com/gobikom/prp-framework
@@ -14,9 +14,9 @@ tags: [wiki, prp-framework, workflow, cross-tool]
 
 **Prompt-Run-Perfect** is a set of workflow commands for AI coding tools: plan, implement, review, fix, merge. Each command is one prompt, written once and generated for every tool.
 
-## Status (v4.2.1, 2026-12-27)
+## Status (v4.2.2, 2026-12-29)
 
-- Main is `753b28e`, tagged `v4.2.1` ([#477](https://github.com/gobikom/prp-framework/pull/477)). 4.x versions have tags only; the newest GitHub release is still v3.0.6, so read the tags or the [CHANGELOG](https://github.com/gobikom/prp-framework/blob/main/CHANGELOG.md) for the current version.
+- Main is `58bdd90`, tagged `v4.2.2` ([#481](https://github.com/gobikom/prp-framework/pull/481)). 4.x versions have tags only; the newest GitHub release is still v3.0.6, so read the tags or the [CHANGELOG](https://github.com/gobikom/prp-framework/blob/main/CHANGELOG.md) for the current version.
 - 20 commands, 5 generated adapters, 16 Claude Code agents. `review` is a deprecated alias for `review-agents --single`.
 - Removed in 4.0 and 4.1: the marketing and bot commands, the separate Antigravity adapter, `feature-review-agents` (now part of `feature-review`) and 15 business agents. Upgrade steps are in [docs/migration](https://github.com/gobikom/prp-framework/tree/main/docs/migration).
 
@@ -30,6 +30,8 @@ tags: [wiki, prp-framework, workflow, cross-tool]
 | OpenCode, Gemini CLI | `/prp:plan` | `.opencode/commands/prp/`, `.gemini/commands/prp/` |
 | thClaws | `/prp-plan` | `.thclaws/skills/` |
 | Kimi and others | natural language | `adapters/generic/AGENTS.md`, written by hand |
+
+The [Codex](https://github.com/gobikom/prp-framework/blob/main/docs/quickstart/codex.md) and [Antigravity](https://github.com/gobikom/prp-framework/blob/main/docs/quickstart/antigravity.md) quickstarts cover headless runs (`codex exec`, `agy -p`), required permissions and what each sandbox does not stop.
 
 ## Structure
 
@@ -67,7 +69,7 @@ tags: [wiki, prp-framework, workflow, cross-tool]
 
 ## Open work
 
-- [#352](https://github.com/gobikom/prp-framework/issues/352): a test that guards the whole `review-agents` prompt against uncited text about re-running a pass.
+- No open issues as of 2026-12-29.
 
 ## See also
 
