@@ -6,12 +6,11 @@
  */
 
 import fs from 'fs';
-import path from 'path';
-import { getVaultPsiRoot } from '../vault/handler.ts';
-import { DB_PATH } from '../config.ts';
-import { MARKER_FILE } from './session-marker.ts';
+import { resolveReadable } from './readable-path.ts';
 import type { ToolContext, ToolResponse, OracleReadInput } from './types.ts';
 import { sanitizeOutput } from '../security/threat-scanner.ts';
+
+export { holdsSessionText } from './readable-path.ts';
 
 export const readToolDef = {
   name: 'arra_read',
@@ -30,87 +29,6 @@ export const readToolDef = {
     },
   },
 };
-
-/** Detect GHQ_ROOT — same logic as /api/file in server.ts */
-function detectGhqRoot(repoRoot: string): string {
-  let ghqRoot = process.env.GHQ_ROOT;
-  if (!ghqRoot) {
-    try {
-      const proc = Bun.spawnSync(['ghq', 'root']);
-      ghqRoot = proc.stdout.toString().trim();
-    } catch {
-      const match = repoRoot.match(/^(.+?)\/github\.com\//);
-      ghqRoot = match ? match[1] : path.dirname(path.dirname(path.dirname(repoRoot)));
-    }
-  }
-  return ghqRoot;
-}
-
-/** Extract ghq-style project prefix from a source_file path */
-function extractProject(filePath: string): { project: string; remainder: string } | null {
-  const match = filePath.match(/^(github\.com\/[^/]+\/[^/]+)\/(.*)/);
-  if (match) return { project: match[1], remainder: match[2] };
-  return null;
-}
-
-/**
- * Try to resolve a source_file path to a readable absolute path.
- * Returns the absolute path if found, null otherwise.
- */
-function resolveFilePath(
-  sourceFile: string,
-  repoRoot: string,
-  ghqRoot: string,
-): string | null {
-  // 1. Try direct from repoRoot (handles "ψ/memory/..." paths)
-  const directPath = path.join(repoRoot, sourceFile);
-  if (fs.existsSync(directPath)) return fs.realpathSync(directPath);
-
-  // 2. Try ghq project path (handles "github.com/org/repo/ψ/..." paths)
-  const extracted = extractProject(sourceFile);
-  if (extracted) {
-    const projectPath = path.join(ghqRoot, extracted.project, extracted.remainder);
-    if (fs.existsSync(projectPath)) return fs.realpathSync(projectPath);
-  }
-
-  // 3. Try vault fallback
-  const vault = getVaultPsiRoot();
-  if ('path' in vault) {
-    const vaultPath = path.join(vault.path, sourceFile);
-    if (fs.existsSync(vaultPath)) return fs.realpathSync(vaultPath);
-  }
-
-  return null;
-}
-
-/** Files that hold session handoff text: the marker and the database. */
-export function holdsSessionText(resolvedPath: string): boolean {
-  const name = path.basename(resolvedPath).toLowerCase();
-  // DB_PATH may be a symlink; the database, -wal and -shm then sit at its target.
-  let realDb = DB_PATH;
-  try {
-    realDb = fs.realpathSync(DB_PATH);
-  } catch { /* no database yet */ }
-  return name === MARKER_FILE
-    || (name.startsWith('.handoff.') && name.endsWith('.tmp'))
-    || name.startsWith(path.basename(DB_PATH).toLowerCase())
-    || resolvedPath.toLowerCase().startsWith(realDb.toLowerCase());
-}
-
-/** Security check: verify resolved path is within allowed roots */
-function isPathAllowed(resolvedPath: string, repoRoot: string, ghqRoot: string): boolean {
-  try {
-    const realGhq = fs.realpathSync(ghqRoot);
-    if (resolvedPath.startsWith(realGhq)) return true;
-  } catch { /* ghq root may not exist */ }
-
-  try {
-    const realRepo = fs.realpathSync(repoRoot);
-    if (resolvedPath.startsWith(realRepo)) return true;
-  } catch { /* unlikely */ }
-
-  return false;
-}
 
 export async function handleRead(ctx: ToolContext, input: OracleReadInput): Promise<ToolResponse> {
   const { file, id } = input;
@@ -141,22 +59,19 @@ export async function handleRead(ctx: ToolContext, input: OracleReadInput): Prom
     project = row.project;
   }
 
-  const ghqRoot = detectGhqRoot(ctx.repoRoot);
-  const resolvedPath = resolveFilePath(sourceFile!, ctx.repoRoot, ghqRoot);
-
-  const allowed = resolvedPath !== null && isPathAllowed(resolvedPath, ctx.repoRoot, ghqRoot);
-  const refused = allowed && holdsSessionText(resolvedPath);
+  const found = resolveReadable(sourceFile!, { repoRoot: ctx.repoRoot });
+  const refused = found.status === 'refused';
 
   // File found on disk
-  if (allowed && !refused) {
-    const content = sanitizeOutput(fs.readFileSync(resolvedPath, 'utf-8'));
+  if (found.status === 'ok') {
+    const content = sanitizeOutput(fs.readFileSync(found.path, 'utf-8'));
     return {
       content: [{
         type: 'text',
         text: JSON.stringify({
           content,
           source_file: sourceFile,
-          resolved_path: resolvedPath,
+          resolved_path: found.path,
           source: 'file',
           ...(project ? { project } : {}),
         }),

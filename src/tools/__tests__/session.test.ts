@@ -241,43 +241,51 @@ describe('storage', () => {
   it('B3: arra_read refuses the marker and the database files', async () => {
     stateDir('alpha');
     await save({ context: 'private note', project: 'alpha' });
-    fs.symlinkSync(markerOf('alpha'), path.join(tmp, 'alias.md'));
+    const psi = path.join(tmp, 'ψ');
+    fs.mkdirSync(psi);
+    fs.symlinkSync(markerOf('alpha'), path.join(psi, 'alias.md'));
     const dbName = path.basename(DB_PATH);
     for (const name of [dbName, `${dbName}-wal`, '.handoff.x.tmp']) {
-      fs.writeFileSync(path.join(tmp, name), 'private note');
+      fs.writeFileSync(path.join(psi, name), 'private note');
     }
-    fs.writeFileSync(path.join(tmp, 'ok.md'), 'readable');
-
-    fs.writeFileSync(path.join(tmp, 'HANDOFF-MCP.MD'), 'private note');
-    fs.writeFileSync(path.join(tmp, `${dbName.toUpperCase()}-SHM`), 'private note');
+    fs.writeFileSync(path.join(psi, 'ok.md'), 'readable');
+    fs.writeFileSync(path.join(psi, 'HANDOFF-MCP.MD'), 'private note');
+    fs.writeFileSync(path.join(psi, `${dbName.toUpperCase()}-SHM`), 'private note');
 
     for (const file of [
-      '.task-state/alpha/handoff-mcp.md', 'alias.md', dbName, `${dbName}-wal`, '.handoff.x.tmp',
-      'HANDOFF-MCP.MD', `${dbName.toUpperCase()}-SHM`,
+      'ψ/alias.md', `ψ/${dbName}`, `ψ/${dbName}-wal`, 'ψ/.handoff.x.tmp',
+      'ψ/HANDOFF-MCP.MD', `ψ/${dbName.toUpperCase()}-SHM`,
     ]) {
       const result = await handleRead(ctx, { file });
       expect(result.isError).toBe(true);
       expect(text(result)).not.toContain('private note');
       expect(text(result)).toContain('File refused');
     }
-    expect(text(await handleRead(ctx, { file: 'none.md' }))).toContain('File not found');
-    expect(text(await handleRead(ctx, { file: 'ok.md' }))).toContain('readable');
+    // The marker itself is outside ψ, so it is not readable at all.
+    const marker = await handleRead(ctx, { file: '.task-state/alpha/handoff-mcp.md' });
+    expect(marker.isError).toBe(true);
+    expect(text(marker)).not.toContain('private note');
+    expect(text(await handleRead(ctx, { file: 'ψ/none.md' }))).toContain('File not found');
+    expect(text(await handleRead(ctx, { file: 'ψ/ok.md' }))).toContain('readable');
   });
 
   it('arra_read and /api/file refuse the marker and a symlinked database', async () => {
     stateDir('alpha');
     await save({ context: 'private note', project: 'alpha' });
-    fs.symlinkSync(markerOf('alpha'), path.join(tmp, 'alias.md'));
-    fs.symlinkSync('store.sqlite', path.join(tmp, 'link.db'));
-    fs.writeFileSync(path.join(tmp, 'ok.md'), 'readable');
-    const secret = ['.task-state/alpha/handoff-mcp.md', 'alias.md', 'link.db', 'store.sqlite', 'store.sqlite-wal', 'store.sqlite-shm'];
+    const psi = path.join(tmp, 'ψ');
+    fs.mkdirSync(psi);
+    fs.symlinkSync(markerOf('alpha'), path.join(psi, 'alias.md'));
+    fs.symlinkSync('store.sqlite', path.join(psi, 'link.db'));
+    fs.writeFileSync(path.join(psi, 'ok.md'), 'readable');
+    const secret = ['ψ/alias.md', 'ψ/link.db', 'ψ/store.sqlite', 'ψ/store.sqlite-wal', 'ψ/store.sqlite-shm'];
+    const outside = '.task-state/alpha/handoff-mcp.md';
     const child = Bun.spawn([process.execPath, '-e', `
       const { Hono } = await import('hono');
       const { registerFileRoutes } = await import('./src/routes/files.ts');
       const app = new Hono();
       registerFileRoutes(app);
       const out = [];
-      for (const file of ${JSON.stringify([...secret, 'ok.md'])}) {
+      for (const file of ${JSON.stringify([...secret, outside, 'ψ/ok.md'])}) {
         for (const url of ['/api/file?path=', '/api/read?file=']) {
           const res = await app.request(url + encodeURIComponent(file));
           out.push([file, url, res.status, (await res.text()).slice(0, 200)]);
@@ -287,14 +295,18 @@ describe('storage', () => {
       process.exit(0);
     `], {
       cwd: REPO, stdout: 'pipe', stderr: 'ignore',
-      env: { ...env(false), ORACLE_DB_PATH: path.join(tmp, 'link.db'), GHQ_ROOT: tmp },
+      env: { ...env(false), ORACLE_DB_PATH: path.join(psi, 'link.db'), GHQ_ROOT: tmp },
     });
     const results = JSON.parse(await new Response(child.stdout).text()) as [string, string, number, string][];
     expect(results).toHaveLength(14);
     for (const [file, url, status, body] of results) {
-      if (file === 'ok.md') {
+      if (file === 'ψ/ok.md') {
         expect(status).toBe(200);
         expect(body).toContain('readable');
+      } else if (file === outside) {
+        expect([file, url, status]).toEqual([file, url, 404]);
+        expect(body).toContain('File not found');
+        expect(body).not.toContain('private note');
       } else {
         expect([file, url, status]).toEqual([file, url, url.startsWith('/api/file') ? 403 : 404]);
         expect(body).toContain('File refused');

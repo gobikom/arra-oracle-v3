@@ -6,9 +6,9 @@ import { desc } from 'drizzle-orm';
 import { REPO_ROOT, PLUGINS_DIR } from '../config.ts';
 import { db, sqlite, searchLog } from '../db/index.ts';
 import { handleGraph } from '../server/handlers.ts';
-import { handleRead, holdsSessionText } from '../tools/read.ts';
+import { handleRead } from '../tools/read.ts';
+import { resolveReadable } from '../tools/readable-path.ts';
 import { handleContext } from '../server/context.ts';
-import { getVaultPsiRoot } from '../vault/handler.ts';
 import type { ToolContext } from '../tools/types.ts';
 
 export function registerFileRoutes(app: Hono) {
@@ -39,60 +39,16 @@ export function registerFileRoutes(app: Hono) {
     }
 
     try {
-      // Detect GHQ_ROOT dynamically (no hardcoding)
-      let GHQ_ROOT = process.env.GHQ_ROOT;
-      if (!GHQ_ROOT) {
-        try {
-          const proc = Bun.spawnSync(['ghq', 'root']);
-          GHQ_ROOT = proc.stdout.toString().trim();
-        } catch {
-          const match = REPO_ROOT.match(/^(.+?)\/github\.com\//);
-          GHQ_ROOT = match ? match[1] : path.dirname(path.dirname(path.dirname(REPO_ROOT)));
-        }
+      const found = resolveReadable(filePath, { repoRoot: REPO_ROOT, project });
+      if (found.status === 'refused') {
+        return c.json({ error: 'File refused: holds session handoff data' }, 403);
       }
-      const basePath = project ? path.join(GHQ_ROOT, project) : REPO_ROOT;
-
-      // Strip project prefix if source_file already contains it
-      let resolvedFilePath = filePath;
-      if (project && filePath.toLowerCase().startsWith(project.toLowerCase() + '/')) {
-        resolvedFilePath = filePath.slice(project.length + 1);
-      }
-      const fullPath = path.join(basePath, resolvedFilePath);
-      let realPath: string;
-      try {
-        realPath = fs.realpathSync(fullPath);
-      } catch {
-        realPath = path.resolve(fullPath);
-      }
-
-      const realGhqRoot = fs.realpathSync(GHQ_ROOT);
-      const realRepoRoot = fs.realpathSync(REPO_ROOT);
-      if (!realPath.startsWith(realGhqRoot) && !realPath.startsWith(realRepoRoot)) {
-        return c.json({ error: 'Invalid path: outside allowed bounds' }, 400);
-      }
-      const refused = () => c.json({ error: 'File refused: holds session handoff data' }, 403);
-      if (holdsSessionText(realPath)) return refused();
-
-      if (fs.existsSync(fullPath)) {
-        const content = fs.readFileSync(fullPath, 'utf-8');
-        return c.text(content);
-      }
-
-      const vault = getVaultPsiRoot();
-      if ('path' in vault) {
-        const vaultFullPath = path.join(vault.path, filePath);
-        const realVaultPath = path.resolve(vaultFullPath);
-        const realVaultRoot = fs.realpathSync(vault.path);
-        if (realVaultPath.startsWith(realVaultRoot) && fs.existsSync(vaultFullPath)) {
-          if (holdsSessionText(fs.realpathSync(vaultFullPath))) return refused();
-          const content = fs.readFileSync(vaultFullPath, 'utf-8');
-          return c.text(content);
-        }
-      }
-
-      return c.text('File not found', 404);
-    } catch (e: any) {
-      return c.text(e.message, 500);
+      if (found.status === 'missing') return c.text('File not found', 404);
+      return c.text(fs.readFileSync(found.path, 'utf-8'));
+    } catch (e) {
+      // The message of a file system error names server paths: log it, do not send it.
+      console.error('[/api/file] read failed:', e);
+      return c.text('Failed to read file', 500);
     }
   });
 
