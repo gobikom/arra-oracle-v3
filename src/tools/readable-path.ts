@@ -46,27 +46,62 @@ export function holdsSessionText(resolvedPath: string): boolean {
 const isPlainSegment = (s: string) =>
   s !== '' && s !== '.' && s !== '..' && !s.includes('\0') && !s.includes('\\');
 
-/** github.com/<owner>/<repo> */
-const isProject = (parts: string[]) =>
-  parts.length === 3 && parts[0] === 'github.com' && parts.every(isPlainSegment);
+/** The hosts detectProject names. */
+const HOSTS = ['github.com', 'gitlab.com', 'bitbucket.org'];
+/** Vault folder for documents of no project. */
+const UNIVERSAL = '_universal';
 
-/** Folders that may hold the ψ/ folder, in lookup order. */
-function* bases(repoRoot: string, project: string[] | null, prefixed: boolean): Generator<string> {
-  if (project) {
-    yield path.join(repoRoot, ...project);
-    const ghqRoot = detectGhqRoot(repoRoot);
-    if (ghqRoot) yield path.join(ghqRoot, ...project);
-  } else {
-    yield repoRoot;
+/** <host>/<owner>/<repo> */
+const isRepository = (parts: string[]) =>
+  parts.length === 3 && HOSTS.includes(parts[0]) && parts.every(isPlainSegment);
+
+const isInside = (child: string, parent: string) => child.startsWith(parent + path.sep);
+
+function realpathOrNull(file: string): string | null {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return null;
   }
-  const vault = getVaultPsiRoot();
-  if (!('path' in vault)) return;
-  if (!prefixed) yield vault.path;
-  if (project) yield path.join(vault.path, ...project);
 }
 
 /**
- * Resolve `[github.com/<owner>/<repo>/]ψ/<rest>` to a file that may be read.
+ * A repository can commit ψ as a link to any folder. In a project folder the
+ * real ψ/ must therefore stay in that folder, in the ψ/ of repoRoot or in the vault.
+ */
+function isKnownPsi(root: string, projectDir: string, repoRoot: string): boolean {
+  if (isInside(root, fs.realpathSync(projectDir))) return true;
+  const own = realpathOrNull(path.join(repoRoot, 'ψ'));
+  if (own && (root === own || isInside(root, own))) return true;
+  const vault = getVaultPsiRoot();
+  const realVault = 'path' in vault ? realpathOrNull(vault.path) : null;
+  return realVault !== null && isInside(root, realVault);
+}
+
+type Base = { dir: string; isProject?: boolean };
+
+/** Folders that may hold the ψ/ folder, in lookup order. */
+function* bases(
+  repoRoot: string,
+  { prefix, prefixed, vaultOnly }: { prefix: string[] | null; prefixed: boolean; vaultOnly: boolean },
+): Generator<Base> {
+  if (!vaultOnly) {
+    if (prefix) {
+      yield { dir: path.join(repoRoot, ...prefix), isProject: true };
+      const ghqRoot = detectGhqRoot(repoRoot);
+      if (ghqRoot) yield { dir: path.join(ghqRoot, ...prefix), isProject: true };
+    } else {
+      yield { dir: repoRoot };
+    }
+  }
+  const vault = getVaultPsiRoot();
+  if (!('path' in vault)) return;
+  if (!prefixed) yield { dir: vault.path };
+  if (prefix) yield { dir: path.join(vault.path, ...prefix) };
+}
+
+/**
+ * Resolve `[<host>/<owner>/<repo>/ or _universal/]ψ/<rest>` to a file that may be read.
  * The file must be a `.md` file whose real path is inside the real ψ/ folder.
  */
 export function resolveReadable(
@@ -74,25 +109,33 @@ export function resolveReadable(
   { repoRoot, project }: { repoRoot: string; project?: string },
 ): ReadableResult {
   const missing: ReadableResult = { status: 'missing' };
-  if (project && !isProject(project.split('/'))) return missing;
+  // A project that names no repository (a plain tag) is never used as a folder:
+  // such a request is looked up in the vault only.
+  const repository = project && isRepository(project.split('/')) ? project : undefined;
+  const tagged = !!project && !repository;
 
   // The file may repeat the project it is given with.
-  const repeated = !!project && file.toLowerCase().startsWith(`${project.toLowerCase()}/`);
-  const parts = (repeated ? file.slice(project!.length + 1) : file).split('/');
-  const embedded = parts[0] === 'github.com';
-  const prefix = embedded ? parts.slice(0, 3) : project ? project.split('/') : null;
-  const rest = embedded ? parts.slice(3) : parts;
+  const repeated = !!repository && file.toLowerCase().startsWith(`${repository.toLowerCase()}/`);
+  const parts = (repeated ? file.slice(repository!.length + 1) : file).split('/');
+  const universal = parts[0] === UNIVERSAL;
+  const embedded = HOSTS.includes(parts[0]);
+  const prefix = universal ? [UNIVERSAL]
+    : embedded ? parts.slice(0, 3)
+    : repository?.split('/') ?? null;
+  const rest = parts.slice(universal ? 1 : embedded ? 3 : 0);
 
-  if (prefix && !isProject(prefix)) return missing;
+  if (embedded && !isRepository(prefix!)) return missing;
   if (rest[0] !== 'ψ' || rest.length < 2 || !rest.every(isPlainSegment)) return missing;
 
-  for (const base of bases(repoRoot, prefix, repeated || embedded)) {
+  const lookup = { prefix, prefixed: repeated || embedded || universal, vaultOnly: tagged || universal };
+  for (const { dir, isProject } of bases(repoRoot, lookup)) {
     try {
-      const root = fs.realpathSync(path.join(base, 'ψ'));
-      const real = fs.realpathSync(path.join(base, ...rest));
+      const root = fs.realpathSync(path.join(dir, 'ψ'));
+      const real = fs.realpathSync(path.join(dir, ...rest));
+      if (isProject && !isKnownPsi(root, dir, repoRoot)) continue;
       if (holdsSessionText(real)) return { status: 'refused' };
       if (
-        real.startsWith(root + path.sep)
+        isInside(real, root)
         && real.toLowerCase().endsWith('.md')
         && fs.statSync(real).isFile()
       ) {

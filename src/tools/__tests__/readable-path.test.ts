@@ -14,7 +14,8 @@ const MARK = 'generated-body';
 
 type Outcome = 'read' | 'missing' | 'refused';
 type Case = [name: string, file: string, outcome: Outcome, body?: string];
-type Request = { via: 'read' | 'api-read' | 'api-file'; file?: string; id?: string; project?: string };
+type Via = 'read' | 'api-read' | 'api-file' | 'api-plugin';
+type Request = { via: Via; file?: string; id?: string; project?: string };
 type Reply = { status: number; body: string };
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'readable-path-test-')));
@@ -68,10 +69,20 @@ const CASES: Case[] = [
   ['a prefix that is not a project', 'some/dir/ψ/only.md', 'missing'],
   ['a prefix with a parent segment', 'github.com/../x/ψ/only.md', 'missing'],
 
-  ['a project whose ψ is a link out of every root', 'github.com/o/linked/ψ/a.md', 'read', 'linked'],
+  ['a project on gitlab', 'gitlab.com/o/r/ψ/a.md', 'read', 'gitlab'],
+  ['a project on an unknown host', 'example.com/o/r/ψ/a.md', 'missing'],
+
+  ['a project ψ linked out of every known folder', 'github.com/o/linked/ψ/a.md', 'missing'],
+  ['a project ψ under the repo root linked out', 'github.com/o/nested/ψ/a.md', 'missing'],
+  ['a project ψ linked inside its own folder', 'github.com/o/own/ψ/a.md', 'read', 'own'],
+  ['a project ψ linked into the repo ψ', 'github.com/o/to-repo/ψ/a.md', 'read', 'top'],
+  ['a project ψ linked into the vault', 'github.com/o/to-vault/ψ/a.md', 'read', 'shared'],
 
   ['a vault document', 'ψ/only-in-vault.md', 'read', 'vault'],
   ['a vault document of a project', 'github.com/o/r/ψ/v.md', 'read', 'vault-project'],
+  ['a vault document of a bitbucket project', 'bitbucket.org/o/r/ψ/v.md', 'read', 'bitbucket'],
+  ['a vault document of no project', '_universal/ψ/u.md', 'read', 'universal'],
+  ['a _universal folder outside the vault', '_universal/ψ/local.md', 'missing'],
   ['a vault file outside ψ', 'github.com/o/r/notes.md', 'missing'],
 
   ['a session marker in ψ', 'ψ/handoff-mcp.md', 'refused'],
@@ -91,6 +102,13 @@ const PROJECT_CASES: [name: string, file: string, project: string, outcome: Outc
   ['a project file outside ψ', 'README.md', 'github.com/o/r', 'missing'],
   ['a project with a parent segment', 'ψ/only.md', 'github.com/../x', 'missing'],
   ['a project that is not a repository', 'ψ/only.md', 'some/dir', 'missing'],
+  // A project that names no repository only narrows nothing: the vault is searched, no other folder.
+  ['a vault document with a project tag', 'ψ/only-in-vault.md', 'agent:x', 'read', 'vault'],
+  ['a vault document with a two-part project', 'ψ/only-in-vault.md', 'o/r', 'read', 'vault'],
+  ['a prefixed vault document with a project tag', 'github.com/o/r/ψ/v.md', 'agent:x', 'read', 'vault-project'],
+  ['a repo document with a project tag', 'ψ/memory/learnings/a.md', 'agent:x', 'missing'],
+  ['a ghq document with a project that is not a repository', 'github.com/o/r/ψ/a.md', 'some/dir', 'missing'],
+  ['a project that is not a repository used as a folder', 'ψ/only.md', 'x', 'missing'],
 ];
 
 const ID_CASES = {
@@ -104,6 +122,7 @@ const requests: Request[] = [
   ...PROJECT_CASES.map(([, file, project]): Request => ({ via: 'api-file', file, project })),
   ...Object.keys(ID_CASES).flatMap((id): Request[] => [{ via: 'read', id }, { via: 'api-read', id }]),
   { via: 'api-file', file: 'ψ/unreadable.md' },
+  ...['ok', 'ok.wasm', '../../outside', 'sub\\..\\ok', 'ok\0'].map((file): Request => ({ via: 'api-plugin', file })),
 ];
 let replies: Reply[] = [];
 let errorLog = '';
@@ -145,12 +164,28 @@ function buildTree() {
   write(path.join(ghq, 'some/dir/ψ/only.md'), bodyOf('some-dir'));
   write(path.join(ghq, 'x/ψ/only.md'), bodyOf('x'));
 
+  write(path.join(ghq, 'gitlab.com/o/r/ψ/a.md'), bodyOf('gitlab'));
+  write(path.join(ghq, 'example.com/o/r/ψ/a.md'), bodyOf('unknown-host'));
+
+  // Project folders whose ψ is a link, as a cloned repository can commit it.
   write(path.join(tmp, 'elsewhere/notes/a.md'), bodyOf('linked'));
   link(path.join(tmp, 'elsewhere/notes'), path.join(ghq, 'github.com/o/linked/ψ'));
+  link(path.join(tmp, 'elsewhere/notes'), path.join(repo, 'github.com/o/nested/ψ'));
+  write(path.join(ghq, 'github.com/o/own/docs/a.md'), bodyOf('own'));
+  link('docs', path.join(ghq, 'github.com/o/own/ψ'));
+  link(path.join(repo, 'ψ'), path.join(ghq, 'github.com/o/to-repo/ψ'));
+  write(path.join(vault, 'shared/a.md'), bodyOf('shared'));
+  link(path.join(vault, 'shared'), path.join(ghq, 'github.com/o/to-vault/ψ'));
 
   write(path.join(vault, 'ψ/only-in-vault.md'), bodyOf('vault'));
   write(path.join(vault, 'github.com/o/r/ψ/v.md'), bodyOf('vault-project'));
   write(path.join(vault, 'github.com/o/r/notes.md'), bodyOf('vault-notes'));
+  write(path.join(vault, 'bitbucket.org/o/r/ψ/v.md'), bodyOf('bitbucket'));
+  write(path.join(vault, '_universal/ψ/u.md'), bodyOf('universal'));
+  write(path.join(repo, '_universal/ψ/local.md'), bodyOf('universal-local'));
+
+  write(path.join(path.dirname(dbPath), 'plugins/ok.wasm'), bodyOf('plugin'));
+  write(path.join(tmp, 'outside.wasm'), bodyOf('outside-plugins'));
 
   const marker = path.join(tmp, '.task-state/alpha/handoff-mcp.md');
   write(marker, bodyOf('marker'));
@@ -196,6 +231,9 @@ beforeAll(async () => {
         } catch {
           out.push({ status: 500, body: 'threw' }); // one failing request must not hide the others
         }
+      } else if (r.via === 'api-plugin') {
+        const res = await app.request('/api/plugins/' + encodeURIComponent(r.file));
+        out.push({ status: res.status, body: await res.text() });
       } else {
         const query = new URLSearchParams();
         if (r.via === 'api-file') query.set('path', r.file);
@@ -274,6 +312,17 @@ describe('readable documents', () => {
       expect(answer('id-outside')).toMatchObject({ source: 'fts_cache', content: 'indexed text of id-outside' });
       expect(replyTo({ via, id: 'id-outside' }).body).not.toContain(MARK);
     });
+  });
+
+  it('serves a plugin by name and nothing outside the plugins folder', () => {
+    for (const file of ['ok', 'ok.wasm']) {
+      expect(replyTo({ via: 'api-plugin', file })).toEqual({ status: 200, body: bodyOf('plugin') });
+    }
+    for (const file of ['../../outside', 'sub\\..\\ok', 'ok\0']) {
+      const reply = replyTo({ via: 'api-plugin', file });
+      expect([file, reply.status]).toEqual([file, 404]);
+      expect(reply.body).not.toContain(MARK);
+    }
   });
 
   // root reads a file without permission bits, so there is no error to report

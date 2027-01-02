@@ -135,6 +135,10 @@ export function registerFileRoutes(app: Hono) {
 
   app.get('/api/plugins/:name', (c) => {
     const name = c.req.param('name');
+    // The parameter arrives decoded, so it may carry separators.
+    if (name !== path.basename(name) || name.includes('\\') || name.includes('\0')) {
+      return c.json({ error: 'Plugin not found' }, 404);
+    }
     const file = name.endsWith('.wasm') ? name : `${name}.wasm`;
     const filePath = path.join(PLUGINS_DIR, file);
     if (!fs.existsSync(filePath)) return c.json({ error: 'Plugin not found' }, 404);
