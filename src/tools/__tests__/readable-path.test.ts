@@ -15,7 +15,7 @@ const MARK = 'generated-body';
 type Outcome = 'read' | 'missing' | 'refused';
 type Case = [name: string, file: string, outcome: Outcome, body?: string];
 type Via = 'read' | 'api-read' | 'api-file' | 'api-plugin';
-type Request = { via: Via; file?: string; id?: string; project?: string };
+type Request = { via: Via; file?: string; id?: string; project?: string; vault?: string };
 type Reply = { status: number; body: string };
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'readable-path-test-')));
@@ -84,6 +84,10 @@ const CASES: Case[] = [
   ['a vault document of no project', '_universal/ψ/u.md', 'read', 'universal'],
   ['a _universal folder outside the vault', '_universal/ψ/local.md', 'missing'],
   ['a vault file outside ψ', 'github.com/o/r/notes.md', 'missing'],
+  ['a vault project ψ linked out of the vault', 'github.com/o/v-psi/ψ/a.md', 'missing'],
+  ['a vault project folder linked out of the vault', 'github.com/o/v-folder/ψ/a.md', 'missing'],
+  ['a project folder in the repo linked out of it', 'github.com/o/r-folder/ψ/a.md', 'missing'],
+  ['a vault project ψ linked into the repo ψ', 'github.com/o/v-repo/ψ/a.md', 'read', 'top'],
 
   ['a session marker in ψ', 'ψ/handoff-mcp.md', 'refused'],
   ['a link to the session marker', 'ψ/link-marker.md', 'refused'],
@@ -111,6 +115,15 @@ const PROJECT_CASES: [name: string, file: string, project: string, outcome: Outc
   ['a project that is not a repository used as a folder', 'ψ/only.md', 'x', 'missing'],
 ];
 
+/** Vaults whose own folders are links out of them: every request must miss. */
+const LINKED_VAULT_CASES: [name: string, vaultName: string, file: string][] = [
+  ['the vault ψ linked out', 'vault-psi', 'ψ/stray.md'],
+  ['the _universal ψ linked out', 'vault-psi', '_universal/ψ/a.md'],
+  ['the _universal folder linked out', 'vault-folder', '_universal/ψ/a.md'],
+];
+const vaultAt = (name: string) => path.join(ghq, 'github.com/o', name);
+const vaultChoice = path.join(tmp, 'vault-path'); // what the fake ghq answers
+
 const ID_CASES = {
   'id-file': { source: 'ψ/memory/learnings/a.md', project: 'agent:x' },
   'id-gone': { source: 'ψ/memory/gone.md', project: null },
@@ -120,6 +133,8 @@ const ID_CASES = {
 const requests: Request[] = [
   ...CASES.flatMap(([, file]): Request[] => [{ via: 'read', file }, { via: 'api-file', file }]),
   ...PROJECT_CASES.map(([, file, project]): Request => ({ via: 'api-file', file, project })),
+  ...LINKED_VAULT_CASES.flatMap(([, name, file]): Request[] =>
+    (['read', 'api-file'] as const).map(via => ({ via, file, vault: vaultAt(name) }))),
   ...Object.keys(ID_CASES).flatMap((id): Request[] => [{ via: 'read', id }, { via: 'api-read', id }]),
   { via: 'api-file', file: 'ψ/unreadable.md' },
   ...['ok', 'ok.wasm', '../../outside', 'sub\\..\\ok', 'ok\0'].map((file): Request => ({ via: 'api-plugin', file })),
@@ -128,7 +143,8 @@ let replies: Reply[] = [];
 let errorLog = '';
 
 const replyTo = (want: Request) =>
-  replies[requests.findIndex(r => r.via === want.via && r.file === want.file && r.id === want.id && r.project === want.project)];
+  replies[requests.findIndex(r => r.via === want.via && r.file === want.file && r.id === want.id
+    && r.project === want.project && r.vault === want.vault)];
 
 function buildTree() {
   // repo/ψ -> hop -> store/kb
@@ -184,6 +200,17 @@ function buildTree() {
   write(path.join(vault, '_universal/ψ/u.md'), bodyOf('universal'));
   write(path.join(repo, '_universal/ψ/local.md'), bodyOf('universal-local'));
 
+  // Vault folders that are links.
+  write(path.join(tmp, 'elsewhere/notes/stray.md'), bodyOf('stray'));
+  write(path.join(tmp, 'elsewhere/project/ψ/a.md'), bodyOf('linked-project'));
+  link(path.join(tmp, 'elsewhere/notes'), path.join(vault, 'github.com/o/v-psi/ψ'));
+  link(path.join(tmp, 'elsewhere/project'), path.join(vault, 'github.com/o/v-folder'));
+  link(path.join(tmp, 'elsewhere/project'), path.join(repo, 'github.com/o/r-folder'));
+  link(path.join(repo, 'ψ'), path.join(vault, 'github.com/o/v-repo/ψ'));
+  link(path.join(tmp, 'elsewhere/notes'), path.join(vaultAt('vault-psi'), 'ψ'));
+  link(path.join(tmp, 'elsewhere/notes'), path.join(vaultAt('vault-psi'), '_universal/ψ'));
+  link(path.join(tmp, 'elsewhere/project'), path.join(vaultAt('vault-folder'), '_universal'));
+
   write(path.join(path.dirname(dbPath), 'plugins/ok.wasm'), bodyOf('plugin'));
   write(path.join(tmp, 'outside.wasm'), bodyOf('outside-plugins'));
 
@@ -199,7 +226,7 @@ function buildTree() {
   fs.chmodSync(path.join(kb, 'unreadable.md'), 0o000);
 
   // Stands in for ghq, which locates the vault repository.
-  write(path.join(tmp, 'bin/ghq'), `#!/bin/sh\nif [ "$1" = list ]; then echo '${vault}'; else echo '${ghq}'; fi\n`);
+  write(path.join(tmp, 'bin/ghq'), `#!/bin/sh\nif [ "$1" = list ]; then cat '${vaultChoice}'; else echo '${ghq}'; fi\n`);
   fs.chmodSync(path.join(tmp, 'bin/ghq'), 0o755);
 }
 
@@ -224,6 +251,7 @@ beforeAll(async () => {
     registerFileRoutes(app);
     const out = [];
     for (const r of requests) {
+      fs.writeFileSync(${JSON.stringify(vaultChoice)}, r.vault ?? ${JSON.stringify(vault)});
       if (r.via === 'read') {
         try {
           const result = await handleRead({ db, sqlite, repoRoot: process.env.ORACLE_REPO_ROOT }, { file: r.file, id: r.id });
@@ -295,6 +323,12 @@ describe('readable documents', () => {
 
   it.each(PROJECT_CASES)('api-file: %s', (...[, file, project, outcome, body]) => {
     check('api-file', replyTo({ via: 'api-file', file, project }), file, outcome, body);
+  });
+
+  describe.each(['read', 'api-file'] as const)('%s with a linked vault folder', via => {
+    it.each(LINKED_VAULT_CASES)('%s', (...[, name, file]) => {
+      check(via, replyTo({ via, file, vault: vaultAt(name) }), file, 'missing');
+    });
   });
 
   describe.each(['read', 'api-read'] as const)('%s by id', via => {

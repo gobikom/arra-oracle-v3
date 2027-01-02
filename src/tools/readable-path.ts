@@ -66,38 +66,49 @@ function realpathOrNull(file: string): string | null {
 }
 
 /**
- * A repository can commit ψ as a link to any folder. In a project folder the
- * real ψ/ must therefore stay in that folder, in the ψ/ of repoRoot or in the vault.
+ * A repository can commit ψ, or a folder above it, as a link to anywhere. Apart
+ * from repoRoot's own, a real ψ/ must therefore be the ψ/ of repoRoot, inside
+ * it, or inside one of the folders its base allows.
  */
-function isKnownPsi(root: string, projectDir: string, repoRoot: string): boolean {
-  if (isInside(root, fs.realpathSync(projectDir))) return true;
+function staysWithin(root: string, allowed: string[], repoRoot: string): boolean {
   const own = realpathOrNull(path.join(repoRoot, 'ψ'));
   if (own && (root === own || isInside(root, own))) return true;
-  const vault = getVaultPsiRoot();
-  const realVault = 'path' in vault ? realpathOrNull(vault.path) : null;
-  return realVault !== null && isInside(root, realVault);
+  return allowed.some(folder => {
+    const real = realpathOrNull(folder);
+    return real !== null && isInside(root, real);
+  });
 }
 
-type Base = { dir: string; isProject?: boolean };
+/** A folder that may hold ψ/. `within` limits where that ψ/ may really be (null: anywhere). */
+type Base = { dir: string; within: string[] | null };
 
 /** Folders that may hold the ψ/ folder, in lookup order. */
 function* bases(
   repoRoot: string,
   { prefix, prefixed, vaultOnly }: { prefix: string[] | null; prefixed: boolean; vaultOnly: boolean },
 ): Generator<Base> {
+  const found = getVaultPsiRoot();
+  const vault = 'path' in found ? found.path : null;
+  const inVault = vault ? [vault] : [];
+  // A project's ψ/ may also be in the project's own folder.
+  const projectBase = (dir: string): Base => ({ dir, within: [dir, ...inVault] });
+
   if (!vaultOnly) {
     if (prefix) {
-      yield { dir: path.join(repoRoot, ...prefix), isProject: true };
+      // repoRoot can commit this folder as a link too; it must be a real part of it.
+      const local = path.join(repoRoot, ...prefix);
+      const [realLocal, realRepo] = [realpathOrNull(local), realpathOrNull(repoRoot)];
+      if (realLocal && realRepo && isInside(realLocal, realRepo)) yield projectBase(local);
       const ghqRoot = detectGhqRoot(repoRoot);
-      if (ghqRoot) yield { dir: path.join(ghqRoot, ...prefix), isProject: true };
+      if (ghqRoot) yield projectBase(path.join(ghqRoot, ...prefix));
     } else {
-      yield { dir: repoRoot };
+      yield { dir: repoRoot, within: null };
     }
   }
-  const vault = getVaultPsiRoot();
-  if (!('path' in vault)) return;
-  if (!prefixed) yield { dir: vault.path };
-  if (prefix) yield { dir: path.join(vault.path, ...prefix) };
+  if (!vault) return;
+  // Not the folder under the vault: that may itself be a link out of it.
+  if (!prefixed) yield { dir: vault, within: inVault };
+  if (prefix) yield { dir: path.join(vault, ...prefix), within: inVault };
 }
 
 /**
@@ -128,11 +139,11 @@ export function resolveReadable(
   if (rest[0] !== 'ψ' || rest.length < 2 || !rest.every(isPlainSegment)) return missing;
 
   const lookup = { prefix, prefixed: repeated || embedded || universal, vaultOnly: tagged || universal };
-  for (const { dir, isProject } of bases(repoRoot, lookup)) {
+  for (const { dir, within } of bases(repoRoot, lookup)) {
     try {
       const root = fs.realpathSync(path.join(dir, 'ψ'));
       const real = fs.realpathSync(path.join(dir, ...rest));
-      if (isProject && !isKnownPsi(root, dir, repoRoot)) continue;
+      if (within && !staysWithin(root, within, repoRoot)) continue;
       if (holdsSessionText(real)) return { status: 'refused' };
       if (
         isInside(real, root)
